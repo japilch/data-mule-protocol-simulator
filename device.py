@@ -1,17 +1,29 @@
+import math
+
 class Device:
     def __init__(self,
                  routePoints,
                  speed, #in meters per second
-                 edgeNumber=0,
+                 verticeNumber=0,
                  edgePosition=0
                  ):
         self.routePoints = routePoints
         self.speed = speed
-        self.edgeNumber = edgeNumber
+        self.verticeNumber = verticeNumber
         self.edgePosition = edgePosition
 
-    #time in seconds
+        #constructor initializing using json should be added
+
+    #moves device to a place it should be after time provided in miliseconds, can hop thorugh multiple waypoints
     def move(self, time):
-        nextEdgeNumber = (self.edgeNumber + 1) % len(self.routePoints)
-        while(time > 0):
-            distance =
+        reachableDistance = self.speed*time/1000
+        nextVerticeNumber = (self.verticeNumber + 1) % len(self.routePoints)
+        while(reachableDistance > 0):
+            edgeLength = math.sqrt(pow((self.routePoints[nextVerticeNumber][0] - self.routePoints[nextVerticeNumber][0]), 2) +
+                                   pow((self.routePoints[nextVerticeNumber][1] - self.routePoints[nextVerticeNumber][1]), 2))
+            if(reachableDistance > edgeLength):
+                reachableDistance -= edgeLength
+                self.verticeNumber = nextVerticeNumber
+            else:
+                self.edgePosition = reachableDistance / edgeLength
+                reachableDistance = 0
