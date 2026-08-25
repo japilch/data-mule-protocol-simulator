@@ -27,3 +27,10 @@ class Device:
             else:
                 self.edgePosition = reachableDistance / edgeLength
                 reachableDistance = 0
+
+    def getCoordinates(self):
+        nextVerticeNumber = (self.verticeNumber + 1) % len(self.routePoints)
+        xVector = self.routePoints[nextVerticeNumber][0] - self.routePoints[self.verticeNumber][0]
+        yVector = self.routePoints[nextVerticeNumber][1] - self.routePoints[self.verticeNumber][1]
+        return [self.routePoints[self.verticeNumber][0] + xVector * self.edgePosition,
+                self.routePoints[self.verticeNumber][1] + yVector * self.edgePosition]
