@@ -2,17 +2,32 @@ import math
 
 class Device:
     def __init__(self,
+                 address,
+                 groupAddress,
+                 speed,                      #in meters per second
+                 availableMemory,            #in kilobytes
+                 batteryCapacity,            #in microamperehours
+                 radioOffPowerConsumption,   #in microamperehours
+                 sendingPowerConsumption,    #in microamperehours
+                 receivingPowerConsumption,  #in microamperehours
+                 radioRange,                 #in meters
                  routePoints,
-                 speed, #in meters per second
                  verticeNumber=0,
                  edgePosition=0
                  ):
-        self.routePoints = routePoints
+        self.address = address
+        self.groupAddress = groupAddress
         self.speed = speed
+        self.availableMemory = availableMemory
+        self.batteryCapacity = batteryCapacity
+        self.radioOffPowerConsumption = radioOffPowerConsumption
+        self.sendingPowerConsumption = sendingPowerConsumption
+        self.receivingPowerConsumption = receivingPowerConsumption
+        self.radioRange = radioRange
+        self.routePoints = routePoints
         self.verticeNumber = verticeNumber
         self.edgePosition = edgePosition
 
-        #constructor initializing using json should be added
 
     #moves device to a place it should be after time provided in miliseconds, can hop thorugh multiple waypoints
     def move(self, time):
@@ -34,3 +49,7 @@ class Device:
         yVector = self.routePoints[nextVerticeNumber][1] - self.routePoints[self.verticeNumber][1]
         return [self.routePoints[self.verticeNumber][0] + xVector * self.edgePosition,
                 self.routePoints[self.verticeNumber][1] + yVector * self.edgePosition]
+
+    def print(self):
+        for variable, value in vars(self).items():
+            print(f"{variable} = {value}")
