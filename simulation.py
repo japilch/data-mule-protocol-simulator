@@ -7,11 +7,18 @@ class Simulation:
         #each device is stored under its address, name also can be a good option
         self.devices = {}
 
+
     def printDevices(self):
         for id, device in self.devices.items():
             print("Device with address: ", id)
             device.print()
             print("\n")
+
+
+    def printDevicesCoordinates(self):
+        for id, device in self.devices.items():
+            device.printCoordinates()
+
 
     def addDevicesFromFile(self, devicesFilePath):
         try:
@@ -53,6 +60,7 @@ class Simulation:
             )
 
             self.devices[device.address] = device
+
 
     #moves all devices to locations which they reach after time slice
     def moveAll(self, time):
