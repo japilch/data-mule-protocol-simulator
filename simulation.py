@@ -1,5 +1,6 @@
-import json
 from device import Device
+from jsonUtils import readJsonFromFile
+
 
 class Simulation:
 
@@ -20,30 +21,27 @@ class Simulation:
             device.printCoordinates()
 
 
-    def addDevicesFromFile(self, devicesFilePath):
-        try:
-            with open(devicesFilePath, 'r', encoding='utf-8') as f:
-                devicesJson = json.load(f)
-        except FileNotFoundError:
-            print(f"Error: File '{devicesFilePath}' not found.")
-            raise
-        except json.JSONDecodeError as e:
-            print(f"Error: Invalid JSON format in file '{devicesFilePath}'.")
-            print(f"Details: {e}")
-            raise
+    def addDevicesFromFile(self, devicesFilePath, messagesFilePath):
+        devicesJson = readJsonFromFile(devicesFilePath)
+        messages = readJsonFromFile(messagesFilePath)
+
+        groupedMessages = {}
+
+        for message in messages:
+            sender = message["senderAddress"]
+
+            if sender not in groupedMessages:
+                groupedMessages[sender] = []
+
+            groupedMessages[sender].append(message)
+
+        for messagesList in groupedMessages.values():
+            messagesList.sort(key=lambda msg: msg["timeAppearing"])
 
         for deviceData in devicesJson:
             routeFilePath = deviceData['routeFilePath']
-            try:
-                with open(routeFilePath, 'r', encoding='utf-8') as f:
-                    routeJson = json.load(f)
-            except FileNotFoundError:
-                print(f"Error: File '{routeFilePath}' not found.")
-                raise
-            except json.JSONDecodeError as e:
-                print(f"Error: Invalid JSON format in file '{routeFilePath}'.")
-                print(f"Details: {e}")
-                raise
+            routeJson = readJsonFromFile(routeFilePath)
+
             device = Device(
                 address = deviceData['address'],
                 groupAddress = deviceData['groupAddress'],
@@ -55,6 +53,7 @@ class Simulation:
                 receivingPowerConsumption = deviceData['receivingPowerConsumption'],
                 radioRange = deviceData['radioRange'],
                 routePoints = routeJson['route'],
+                messagesToSend = groupedMessages[deviceData['address']],
                 verticeNumber=0,
                 edgePosition=0
             )
