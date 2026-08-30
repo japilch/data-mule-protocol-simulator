@@ -12,6 +12,7 @@ class Device:
                  receivingPowerConsumption,  #in microamperehours
                  radioRange,                 #in meters
                  routePoints,
+                 messagesToSend,
                  verticeNumber=0,
                  edgePosition=0
                  ):
@@ -25,6 +26,7 @@ class Device:
         self.receivingPowerConsumption = receivingPowerConsumption
         self.radioRange = radioRange
         self.routePoints = routePoints
+        self.messagesToSend = messagesToSend
         self.verticeNumber = verticeNumber
         self.edgePosition = edgePosition
 
