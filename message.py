@@ -1,4 +1,4 @@
-class MessageToSend:
+class Message:
     def __init__(self,
                  senderAddress,
                  recipientAddress,
