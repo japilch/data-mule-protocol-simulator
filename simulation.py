@@ -1,3 +1,4 @@
+import heapq
 from device import Device
 from jsonUtils import readJsonFromFile
 
@@ -33,10 +34,10 @@ class Simulation:
             if sender not in groupedMessages:
                 groupedMessages[sender] = []
 
-            groupedMessages[sender].append(message)
-
-        for messagesList in groupedMessages.values():
-            messagesList.sort(key=lambda msg: msg["timeAppearing"])
+            heapq.heappush(
+                groupedMessages[sender],
+                (message["timeAppearing"], message)
+            )
 
         for deviceData in devicesJson:
             routeFilePath = deviceData['routeFilePath']
