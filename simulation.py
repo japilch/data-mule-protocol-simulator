@@ -187,3 +187,44 @@ class Simulation:
                 j += 1
 
         return formatResult(c, d)
+
+
+    def areDevicesInRadioRange(self, device1, device2, baseTime, targetTime):
+        """
+        Zwraca true, jeśli urządzenia znajdują się w zasięgu w konkretnym momencie (targetTime).
+        Stan urządzeń jest traktowany jako ich pozycje w czasie baseTime.
+        """
+        range_min = min(device1.radioRange, device2.radioRange)
+        timeDelta = targetTime - baseTime
+        device1Coordinates = device1.getCoordinatesAt(timeDelta)
+        device2Coordinates = device2.getCoordinatesAt(timeDelta)
+
+        distance = math.sqrt(
+            pow(device2Coordinates[0] - device1Coordinates[0], 2) + pow(device2Coordinates[1] - device1Coordinates[1],
+                                                                        2))
+        return distance <= range_min
+
+
+    def findContactTimestamps(self, advertisingDevice, scanningDevice, begin, end):
+        adv_interval = advertisingDevice.advertisingInterval
+        scan_interval = scanningDevice.scanInterval
+        scan_duration = scanningDevice.scanDuration
+
+        timestamps = []
+
+        if adv_interval <= 0:
+            return timestamps
+
+        k = math.ceil(begin / adv_interval)
+        t = k * adv_interval
+
+        while t <= end:
+            time_in_scan_cycle = t % scan_interval
+
+            if time_in_scan_cycle <= scan_duration:
+                if self.areDevicesInRadioRange(advertisingDevice, scanningDevice, begin, t):
+                    timestamps.append(t)
+
+            t += adv_interval
+
+        return timestamps
