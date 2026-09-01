@@ -78,3 +78,77 @@ class Device:
     def printCoordinates(self):
         coordinates = self.getCoordinates()
         print("device ", self.address, "x: ", coordinates[0], "y: ", coordinates[1])
+
+
+    def getTrajectory(self, startTime, endTime):
+        """
+        Zwraca listę odcinków czasowych, w których urządzenie porusza się po linii prostej.
+        Stan początkowy do obliczeń bierzemy z obecnego stanu urządzenia (zakładamy, że jest to czas 'startTime').
+        """
+        trajectory = []
+        vNum = self.verticeNumber
+        ePos = self.edgePosition
+        currentTime = startTime
+
+        totalTimeMs = endTime - startTime
+        reachableDistance = self.speed * totalTimeMs / 1000.0
+
+        while reachableDistance > 0 and currentTime < endTime:
+            nextVNum = (vNum + 1) % len(self.routePoints)
+            p1 = self.routePoints[vNum]
+            p2 = self.routePoints[nextVNum]
+
+            edgeLength = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+            distanceLeft = edgeLength * (1.0 - ePos)
+
+            startX = p1[0] + (p2[0] - p1[0]) * ePos
+            startY = p1[1] + (p2[1] - p1[1]) * ePos
+
+            if reachableDistance >= distanceLeft:
+                timeTaken = (distanceLeft / self.speed * 1000.0) if self.speed > 0 else 0
+                segmentEndTime = min(currentTime + timeTaken, endTime)
+
+                trajectory.append({
+                    "tStart": currentTime,
+                    "tEnd": segmentEndTime,
+                    "pStart": (startX, startY),
+                    "pEnd": p2
+                })
+
+                reachableDistance -= distanceLeft
+                currentTime = segmentEndTime
+                vNum = nextVNum
+                ePos = 0.0
+            else:
+                timeTaken = (reachableDistance / self.speed * 1000.0) if self.speed > 0 else 0
+                segmentEndTime = min(currentTime + timeTaken, endTime)
+
+                ePos += (reachableDistance / edgeLength) if edgeLength > 0 else 0
+                endX = p1[0] + (p2[0] - p1[0]) * ePos
+                endY = p1[1] + (p2[1] - p1[1]) * ePos
+
+                trajectory.append({
+                    "tStart": currentTime,
+                    "tEnd": segmentEndTime,
+                    "pStart": (startX, startY),
+                    "pEnd": (endX, endY)
+                })
+
+                reachableDistance = 0
+                currentTime = segmentEndTime
+
+        # Obsługa urządzeń w spoczynku (prędkość 0 lub pozostały czas z powodu błędów zmiennoprzecinkowych)
+        if currentTime < endTime:
+            p1 = self.routePoints[vNum]
+            p2 = self.routePoints[(vNum + 1) % len(self.routePoints)]
+            x = p1[0] + (p2[0] - p1[0]) * ePos
+            y = p1[1] + (p2[1] - p1[1]) * ePos
+            trajectory.append({
+                "tStart": currentTime,
+                "tEnd": endTime,
+                "pStart": (x, y),
+                "pEnd": (x, y)
+            })
+
+        return trajectory
+
