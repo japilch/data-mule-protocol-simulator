@@ -1,3 +1,4 @@
+#device.py
 import math
 
 class Device:
@@ -41,16 +42,23 @@ class Device:
 
     #moves device to a place it should be after time provided in miliseconds, can hop thorugh multiple waypoints
     def move(self, time):
-        reachableDistance = self.speed*time/1000
-        nextVerticeNumber = (self.verticeNumber + 1) % len(self.routePoints)
-        while(reachableDistance > 0):
-            edgeLength = math.sqrt(pow((self.routePoints[nextVerticeNumber][0] - self.routePoints[self.verticeNumber][0]), 2) +
-                                   pow((self.routePoints[nextVerticeNumber][1] - self.routePoints[self.verticeNumber][1]), 2))
-            if(reachableDistance > edgeLength):
-                reachableDistance -= edgeLength
+        reachableDistance = self.speed * time / 1000.0
+
+        while reachableDistance > 0:
+            nextVerticeNumber = (self.verticeNumber + 1) % len(self.routePoints)
+            p1 = self.routePoints[self.verticeNumber]
+            p2 = self.routePoints[nextVerticeNumber]
+
+            edgeLength = math.sqrt(pow((p2[0] - p1[0]), 2) + pow((p2[1] - p1[1]), 2))
+
+            distanceLeftOnEdge = edgeLength * (1.0 - self.edgePosition)
+
+            if reachableDistance >= distanceLeftOnEdge:
+                reachableDistance -= distanceLeftOnEdge
                 self.verticeNumber = nextVerticeNumber
+                self.edgePosition = 0.0
             else:
-                self.edgePosition = self.edgePosition + reachableDistance / edgeLength
+                self.edgePosition = self.edgePosition + (reachableDistance / edgeLength) if edgeLength > 0 else 0
                 reachableDistance = 0
 
 

@@ -1,3 +1,4 @@
+#application.py
 from simulation import Simulation
 
 simulation = Simulation()
