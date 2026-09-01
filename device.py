@@ -15,7 +15,6 @@ class Device:
                  scanInterval,
                  scanDuration,
                  advertisingInterval,
-                 advertisingDuration,
                  routePoints,
                  messagesToSend,
                  verticeNumber=0,
@@ -32,7 +31,6 @@ class Device:
         self.scanInterval = scanInterval,
         self.scanDuration = scanDuration,
         self.advertisingInterval = advertisingInterval,
-        self.advertisingDuration = advertisingDuration,
         self.radioRange = radioRange
         self.routePoints = routePoints
         self.messagesToSend = messagesToSend

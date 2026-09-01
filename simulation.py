@@ -61,7 +61,6 @@ class Simulation:
                 scanInterval = deviceData['scanInterval'],
                 scanDuration = deviceData['scanDuration'],
                 advertisingInterval = deviceData['advertisingInterval'],
-                advertisingDuration = deviceData['advertisingDuration'],
                 routePoints = routeJson['route'],
                 messagesToSend = groupedMessages[deviceData['address']],
                 verticeNumber=0,
