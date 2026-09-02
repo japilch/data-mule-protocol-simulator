@@ -191,9 +191,10 @@ class Device:
                 return packet
         return None
 
-    def getMemoryUsage(self):
+    def getMemoryUsage(self, timeEnd):
         usage = 0
         for packet in self.packets:
-            usage+=packet.getTransmissionLength()
+            if packet.availableFrom <= timeEnd:
+                usage+=packet.getTransmissionLength()
 
         return usage

@@ -290,18 +290,20 @@ class Simulation:
                 break
             if scanningDevice.getPacketBySenderAndId(packet.senderAddress, packet.ID) is None:
                 #in this if I check if scanningDevice will accept packet basing on memory usage
-                if scanningDevice.getMemoryUsage() - lengthSentFromScannerToAdvertiser + lengthSentFromAdvertiserToScanner + packet.getTransmissionLength() <= scanningDevice.availableMemory:
+                if scanningDevice.getMemoryUsage(time) - lengthSentFromScannerToAdvertiser + lengthSentFromAdvertiserToScanner + packet.getTransmissionLength() <= scanningDevice.availableMemory:
                     communicationLength += packet.getTransmissionLength()
 
         for packet in scanningDevice.packets:
             if packet.availableFrom > time:
                 break
             if advertisingDevice.getPacketBySenderAndId(packet.senderAddress, packet.ID) is None:
-                if advertisingDevice.getMemoryUsage() - lengthSentFromAdvertiserToScanner + lengthSentFromScannerToAdvertiser + packet.getTransmissionLength() <= advertisingDevice.availableMemory:
+                if advertisingDevice.getMemoryUsage(time) - lengthSentFromAdvertiserToScanner + lengthSentFromScannerToAdvertiser + packet.getTransmissionLength() <= advertisingDevice.availableMemory:
                     communicationLength += packet.getTransmissionLength()
 
         return communicationLength/communicationSpeed
 
+
+    def communicateUntilTimeLimit(self, advertisingDevice, scanningDevice, timeStart, timeEnd):
 
 
     #step is delta time
@@ -330,9 +332,6 @@ class Simulation:
                 advertisingDevice.busyUntil = communicationInterval[1]
                 scanningDevice.busyUntil = communicationInterval[1]
 
-                if(timeNeededForCommunication >= timeAvailableForCommunication):
-                    #here send all the messages between devices
-                else:
-                    #send in order step by step until time is exceeded
+                self.communicateUntilTimeLimit(advertisingDevice, scanningDevice, timestamp, communicationInterval[1])
 
 
