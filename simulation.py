@@ -1,8 +1,8 @@
 #simulation.py
-import heapq
 import math
 from device import Device
 from jsonUtils import readJsonFromFile
+from packet import Packet
 
 
 class Simulation:
@@ -10,17 +10,20 @@ class Simulation:
     def __init__(self):
         #each device is stored under its address, name also can be a good option
         self.devices = {}
+        # these variables are meant to be stored in config file in te future
+        self.initialMessageTokens = 16
+        self.packetLengthLimit = 4986 #14 bytes are used for packet header
 
 
     def printDevices(self):
-        for id, device in self.devices.items():
-            print("Device with address: ", id)
+        for ID, device in self.devices.items():
+            print("Device with address: ", ID)
             device.print()
             print("\n")
 
 
     def printDevicesCoordinates(self):
-        for id, device in self.devices.items():
+        for ID, device in self.devices.items():
             device.printCoordinates()
 
 
@@ -36,10 +39,19 @@ class Simulation:
             if sender not in groupedMessages:
                 groupedMessages[sender] = []
 
-            heapq.heappush(
-                groupedMessages[sender],
-                (message["timeAppearing"], message)
+            packet = Packet(
+                senderAddress = message['senderAddress'],
+                recipientAddress = message['recipientAddress'],
+                isRecipientGroup = message['isRecipientGroup'],
+                availableFrom = message['availableFrom'],
+                tokensAmount = message['tokensAmount'],
+                ID = message['id'],
+                acknowledgements = message['acknowledgements'],
+                length = message['length']
             )
+
+            groupedMessages[sender].append(packet)
+
 
         for deviceData in devicesJson:
             routeFilePath = deviceData['routeFilePath']
@@ -61,11 +73,18 @@ class Simulation:
                 scanInterval = deviceData['scanInterval'],
                 scanDuration = deviceData['scanDuration'],
                 advertisingInterval = deviceData['advertisingInterval'],
+                transferSpeed = deviceData['transferSpeed'],
                 routePoints = routeJson['route'],
-                messagesToSend = groupedMessages[deviceData['address']],
+                packets = groupedMessages[deviceData['address']],
                 verticeNumber=0,
                 edgePosition=0
             )
+
+            device.sortPacketsByAvailabilityTime()
+            ID = 1
+            for packet in device.packets:
+                packet.ID = ID
+                ID += 1
 
             self.devices[device.address] = device
 
@@ -75,8 +94,8 @@ class Simulation:
         for device in self.devices.values():
             device.move(time)
 
-    def getDeviceById(self, id):
-        return self.devices[id]
+    def getDeviceById(self, ID):
+        return self.devices[ID]
 
 
     def findFirstContactInterval(self, deviceA, deviceB, a, b):
@@ -228,3 +247,92 @@ class Simulation:
             t += adv_interval
 
         return timestamps
+
+
+    #returns duration of communication that device can send to otherDevice at given point in time
+    def calculateFullCommunicationTime(self, advertisingDevice, scanningDevice, time):
+        communicationLength = 3 #length of information packet is 3 bytes
+        communicationSpeed = min(advertisingDevice.transferSpeed, scanningDevice.transferSpeed)
+
+        advertisingDevice.sortPacketsByAvailabilityTime()
+
+        #this variables allow to know, how many bytes should be subtracted and added to eachother, because this method does not sent packets, so after calling it state of devices is as it was before
+        lengthSentFromAdvertiserToScanner = 0
+        lengthSentFromScannerToAdvertiser = 0
+
+        for packet in advertisingDevice.packets:
+            if packet.availableFrom > time:
+                break
+            #by now there is no difference in treating packets addressed to device or group, but it should be introduced
+            if packet.recipientAddress == scanningDevice.address or packet.recipientAddress == scanningDevice.groupAddress:
+                communicationLength += packet.getTransmissionLength()
+                lengthSentFromAdvertiserToScanner += packet.getTransmissionLength()
+            #in this block we count length of information packet about messages which are not addressed to scanningDevice
+            else:
+                communicationLength += 6
+                #w tym miejscu bede sprawdzal czy advertisingDevice ma pakiety, ktorych scanningDevice nie ma
+                #kazdemu urzadzeniu trzeba dorobic funkcje, ktora zwraca, ile pamieci jest zajete, bo zrobie, ze urzadzenie bedzie przyjmowac wiadomosci nie do siebie tylko wtedy jesli starczy mu pamieci
+                #poniewaz w tej funkcji liczacej czas komunikacja nie nastapila, to musze miec dodatkowy licznik na to, ile pamieci na to zeszlo
+                #ale najpierw musze wiedziec, ile sumarycznie zostalo wyslane, zeby moc decydowac przy pomocy pamieci
+                #musze tez wiedziec, czy urzadzenie juz posiada ten pakiet
+
+        for packet in scanningDevice.packets:
+            if packet.availableFrom > time:
+                break
+            if packet.recipientAddress == advertisingDevice.address or packet.recipientAddress == advertisingDevice.groupAddress:
+                communicationLength += packet.getTransmissionLength()
+                lengthSentFromScannerToAdvertiser += packet.getTransmissionLength()
+            else:
+                communicationLength += 6
+
+        for packet in advertisingDevice.packets:
+            if packet.availableFrom > time:
+                break
+            if scanningDevice.getPacketBySenderAndId(packet.senderAddress, packet.ID) is None:
+                #in this if I check if scanningDevice will accept packet basing on memory usage
+                if scanningDevice.getMemoryUsage() - lengthSentFromScannerToAdvertiser + lengthSentFromAdvertiserToScanner + packet.getTransmissionLength() <= scanningDevice.availableMemory:
+                    communicationLength += packet.getTransmissionLength()
+
+        for packet in scanningDevice.packets:
+            if packet.availableFrom > time:
+                break
+            if advertisingDevice.getPacketBySenderAndId(packet.senderAddress, packet.ID) is None:
+                if advertisingDevice.getMemoryUsage() - lengthSentFromAdvertiserToScanner + lengthSentFromScannerToAdvertiser + packet.getTransmissionLength() <= advertisingDevice.availableMemory:
+                    communicationLength += packet.getTransmissionLength()
+
+        return communicationLength/communicationSpeed
+
+
+
+    #step is delta time
+    def exchangeMessages(self, timeStart, step):
+        timeEnd = timeStart + step
+        contactPoints = []
+        for advertisingDevice in self.devices:
+            for scanningDevice in self.devices:
+                if advertisingDevice is not scanningDevice:
+                    timestamps = self.findContactTimestamps(advertisingDevice, scanningDevice, timeStart, timeEnd)
+                    for timestamp in timestamps:
+                        contactPoints.append((timestamp, advertisingDevice, scanningDevice))
+
+        contactPoints.sort(key=lambda x: x[0])
+
+        for contactPoint in contactPoints:
+            timestamp = contactPoint[0]
+            advertisingDevice = contactPoint[1]
+            scanningDevice = contactPoint[2]
+            if advertisingDevice.busyUntil < timestamp and scanningDevice.busy < timestamp:
+                timeNeededForCommunication = self.calculateFullCommunicationTime(advertisingDevice, scanningDevice, timestamp)
+                #due to the way findFirstContactInterval works, maybe a little bit longer interval should be provided?
+                communicationInterval = self.findFirstContactInterval(advertisingDevice, scanningDevice, timestamp, timestamp+timeNeededForCommunication)
+                timeAvailableForCommunication = communicationInterval[1] - communicationInterval[0]
+
+                advertisingDevice.busyUntil = communicationInterval[1]
+                scanningDevice.busyUntil = communicationInterval[1]
+
+                if(timeNeededForCommunication >= timeAvailableForCommunication):
+                    #here send all the messages between devices
+                else:
+                    #send in order step by step until time is exceeded
+
+

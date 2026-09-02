@@ -16,9 +16,10 @@ class Device:
                  scanDuration,
                  advertisingInterval,
                  routePoints,
-                 messagesToSend,
+                 packets,
+                 transferSpeed,
                  verticeNumber=0,
-                 edgePosition=0
+                 edgePosition=0,
                  ):
         self.address = address
         self.groupAddress = groupAddress
@@ -33,9 +34,12 @@ class Device:
         self.advertisingInterval = advertisingInterval
         self.radioRange = radioRange
         self.routePoints = routePoints
-        self.messagesToSend = messagesToSend
+        self.packets = packets
+        self.transferSpeed = transferSpeed
         self.verticeNumber = verticeNumber
         self.edgePosition = edgePosition
+        self.busyUntil = -1
+        self.packets = []
 
     def _advance(self, vNum, ePos, timeDelta):
         """
@@ -176,3 +180,20 @@ class Device:
             })
 
         return trajectory
+
+
+    def sortPacketsByAvailabilityTime(self):
+        self.packets.sort(key=lambda packet: packet.availableFrom)
+
+    def getPacketBySenderAndID(self, sender, ID):
+        for packet in self.packets:
+            if packet.senderAddress == sender and packet.ID == ID:
+                return packet
+        return None
+
+    def getMemoryUsage(self):
+        usage = 0
+        for packet in self.packets:
+            usage+=packet.getTransmissionLength()
+
+        return usage
