@@ -138,8 +138,13 @@ class Device:
 
     #ile bajtow wolnej pamieci ma urzadzenie: pojemnosc pomniejszona o pakiety faktycznie przechowywane
     #oraz o pamiec zarezerwowana (jeszcze) nie na fizyczne pakiety, a na trwajaca wymiane (patrz consumeMemory/freeMemory)
-    def getAvailableMemory(self):
-        usedByPackets = sum(packet.getTransmissionLength() for packet in self.packets)
+    def getAvailableMemory(self, currentTime):
+        usedByPackets = 0
+
+        #pakiety, które będą dostępne dopiero w przyszłości także mogą się znaleźć w packets, dlatego trzeba je odfiltrować
+        for packet in self.packets:
+            if packet.availableFrom <= currentTime:
+                usedByPackets += packet.getTransmissionLength()
         return self.availableMemory - usedByPackets - self.reservedMemory
 
 
@@ -157,17 +162,17 @@ class Device:
     def addPacketIfMemoryAvailable(self, packet, currentTime):
         packetLength = packet.getTransmissionLength()
 
-        if packetLength > self.getAvailableMemory():
+        if packetLength > self.getAvailableMemory(currentTime):
             removablePackets = sorted(
                 (p for p in self.packets if p.tokensAmount <= self.lowPriorityTokensThreshold),
                 key=lambda p: p.tokensAmount
             )
             for removablePacket in removablePackets:
-                if packetLength <= self.getAvailableMemory():
+                if packetLength <= self.getAvailableMemory(currentTime):
                     break
                 self.removePacket(removablePacket)
 
-        if packetLength > self.getAvailableMemory():
+        if packetLength > self.getAvailableMemory(currentTime):
             return  # nawet po probie zwolnienia miejsca pakiet sie nie miesci - zostaje utracony
 
         packet.availableFrom = currentTime
@@ -178,11 +183,13 @@ class Device:
         self.packets.remove(packet)
 
 
-    #liczba wlasnych pakietow, ktore warto dalej rozglaszac innym urzadzeniom,
-    #czyli wszystkie poza tymi, ktore sa juz u swojego finalnego odbiorcy
-    def getInfoPacketLength(self):
+    #liczba wlasnych pakietow, ktore warto dalej rozglaszac innym urzadzeniom, czyli tych juz dostepnych
+    #(availableFrom <= currentTime) i pominiecie tych, ktore sa juz u swojego finalnego odbiorcy
+    def getInfoPacketLength(self, currentTime):
         count = 0
         for packet in self.packets:
+            if packet.availableFrom > currentTime:
+                continue
             if not packet.isRecipientGroup and packet.recipientAddress == self.address:
                 continue
             if packet.isRecipientGroup and packet.recipientAddress == self.groupAddress:

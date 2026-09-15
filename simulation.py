@@ -281,16 +281,16 @@ class Simulation:
 
             # teraz faza spraying
             # wymiana pakietow informujacych
-            advertiserInfoPacketLengthInBytes = advertiser.getInfoPacketLength() * 9 + 2  # zlicza informację o wszystkich pakietach advertisera, nie licząc tych, które ma dla siebie
+            advertiserInfoPacketLengthInBytes = advertiser.getInfoPacketLength(currentTime) * 9 + 2  # zlicza informację o wszystkich pakietach advertisera, nie licząc tych, które ma dla siebie
             currentTime += self.calculateTransmissionTime(advertiser, scanner,
                                                      advertiserInfoPacketLengthInBytes)  # jest to info packet od advertisera do scannera
-            scannerInfoPacketLengthInBytes = scanner.getInfoPacketLength() * 9 + 2  # 2 bajty na nagłowek i po 9 na info o jednym pakiecie
+            scannerInfoPacketLengthInBytes = scanner.getInfoPacketLength(currentTime) * 9 + 2  # 2 bajty na nagłowek i po 9 na info o jednym pakiecie
             currentTime += self.calculateTransmissionTime(advertiser, scanner, scannerInfoPacketLengthInBytes)
 
             # wymiana pakietow z żądaniami wymaga wiedzy, które pakiety wezmie. Nie musi symulowac przekazania, bo symulator ma pelnie wiedzy
-            advertiserRequest = scanner.prepareRequestForAnotherDevice(advertiser.getAvailableMemory(),
+            advertiserRequest = scanner.prepareRequestForAnotherDevice(advertiser.getAvailableMemory(currentTime),
                                                                        currentTime)  # wybiera pakiety od tego z najwieksza liczba tokenow dopoki sie zmieszcza w pamieci advertisera, takze te grupowe
-            scannerRequest = advertiser.prepareRequestForAnotherDevice(scanner.getAvailableMemory(),
+            scannerRequest = advertiser.prepareRequestForAnotherDevice(scanner.getAvailableMemory(currentTime),
                                                                        currentTime)  # żądanie pakietów które będą przesłane dla scannera
 
             advertiserRequestLenInBytes = len(advertiserRequest) * 6 + 2
@@ -308,7 +308,7 @@ class Simulation:
 
             # zamienic availableMemory w device na reservedMemory i to bedzie pole na te pakiety, a zajetosc oblicza sie getAvailableMemory()
 
-            if advertiser.getAvailableMemory() >= scannerInfoPacketLengthInBytes + scannerRequestLenInBytes and scanner.getAvailableMemory() >= advertiserInfoPacketLengthInBytes + advertiserRequestLenInBytes:
+            if advertiser.getAvailableMemory(currentTime) >= scannerInfoPacketLengthInBytes + scannerRequestLenInBytes and scanner.getAvailableMemory(currentTime) >= advertiserInfoPacketLengthInBytes + advertiserRequestLenInBytes:
                 # trzeba zajac zarowno dlugosc requestu o pakiety jak i odpowiedzi, bo request bedzie uzywany w pozniejszej fazie
                 advertiser.consumeMemory(scannerInfoPacketLengthInBytes + scannerRequestLenInBytes)
                 scanner.consumeMemory(advertiserInfoPacketLengthInBytes + advertiserRequestLenInBytes)
@@ -343,8 +343,8 @@ class Simulation:
                     scanner.busyUntil = currentTime
                     continue
 
-            elif (advertiser.getAvailableMemory() < scannerInfoPacketLengthInBytes + scannerRequestLenInBytes or
-                scanner.getAvailableMemory() < advertiserInfoPacketLengthInBytes + advertiserRequestLenInBytes or
+            elif (advertiser.getAvailableMemory(currentTime) < scannerInfoPacketLengthInBytes + scannerRequestLenInBytes or
+                scanner.getAvailableMemory(currentTime) < advertiserInfoPacketLengthInBytes + advertiserRequestLenInBytes or
                 self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart) == False):
                 # do tego bloku trafiamy tylko gdy powyzszy warunek na starcie byl niespelniony,
                 # wiec nic jeszcze nie zostalo zarezerwowane i nie ma czego zwalniac
@@ -374,7 +374,7 @@ class Simulation:
                 scanner.busyUntil = currentTime
                 continue
 
-            if advertiser.getAvailableMemory() >= scannerOptimizingPacketSize and scanner.getAvailableMemory() >= advertiserOptimizingPacketSize:
+            if advertiser.getAvailableMemory(currentTime) >= scannerOptimizingPacketSize and scanner.getAvailableMemory(currentTime) >= advertiserOptimizingPacketSize:
                 advertiser.consumeMemory(scannerOptimizingPacketSize)
                 scanner.consumeMemory(advertiserOptimizingPacketSize)
 

@@ -15,6 +15,7 @@ class Packet:
         self.isRecipientGroup = isRecipientGroup
         self.availableFrom = availableFrom
         self.tokensAmount = tokensAmount
+        #ID jest unikalne wśród pakietów nadanych przez tego samego nadawce, a nie wśród całości pakietów
         self.ID = ID
         self.acknowledgements = acknowledgements
         self.length = length
