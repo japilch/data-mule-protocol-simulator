@@ -47,7 +47,7 @@ class Simulation:
                 recipientAddress = message['recipientAddress'],
                 isRecipientGroup = message['isRecipientGroup'],
                 availableFrom = message['availableFrom'],
-                tokensAmount = message['tokensAmount'],
+                tokensAmount = self.initialMessageTokens,
                 ID = message['id'],
                 acknowledgements = message['acknowledgements'],
                 length = message['length']
@@ -88,6 +88,7 @@ class Simulation:
             for packet in device.packets:
                 packet.ID = ID
                 ID += 1
+            device.nextPacketID = ID  # pierwsze wolne ID dla pakietow tworzonych pozniej przez to urzadzenie
 
             self.devices[device.address] = device
 
@@ -99,6 +100,60 @@ class Simulation:
 
     def getDeviceById(self, ID):
         return self.devices[ID]
+
+
+    #wystawia potwierdzenia dostarczenia bezposrednich wiadomosci (tych, ktore urzadzenie ma we wlasnych
+    #packets, bo sa do niego zaadresowane) i usuwa je, traktujac wystawienie potwierdzenia jako ich przetworzenie.
+    #Duplikaty tej samej wiadomosci (ta sama para senderAddress+ID) dostaja jedno wspolne potwierdzenie,
+    #ale wszystkie kopie sa usuwane. Pakiety bedace czystymi nosnikami potwierdzen (length == 0 i niepuste
+    #acknowledgements) nie generuja wlasnego potwierdzenia - sa tylko usuwane jako przetworzone
+    def acknowledgeDeliveredMessages(self, currentTime):
+        for device in self.devices.values():
+            deliveredPackets = [packet for packet in device.packets
+                                 if not packet.isRecipientGroup and packet.recipientAddress == device.address
+                                 and packet.availableFrom <= currentTime]
+
+            acknowledgedSenderAndID = set()
+
+            for packet in deliveredPackets:
+                isAcknowledgementCarrier = packet.length == 0 and len(packet.acknowledgements) > 0
+                if isAcknowledgementCarrier:
+                    continue
+
+                key = (packet.senderAddress, packet.ID)
+                if key in acknowledgedSenderAndID:
+                    continue
+                acknowledgedSenderAndID.add(key)
+
+                self.acknowledgePacket(device, packet.senderAddress, packet.ID, currentTime)
+
+            for packet in deliveredPackets:
+                device.removePacket(packet)
+
+
+    #szuka w packets urzadzenia device pakietu nadajacego sie na nosnik potwierdzenia dla senderAddress (pelna
+    #liczba tokenow i miejsce na dodatkowe 3 bajty potwierdzenia), a jesli takiego nie znajdzie, tworzy nowy,
+    #dedykowany pakiet bez tresci (length=0), sluzacy wylacznie do przeniesienia potwierdzenia
+    def acknowledgePacket(self, device, senderAddress, deliveredPacketID, currentTime):
+        for packet in device.packets:
+            if (not packet.isRecipientGroup
+                    and packet.recipientAddress == senderAddress
+                    and packet.tokensAmount == self.initialMessageTokens
+                    and packet.availableFrom <= currentTime
+                    and packet.getTransmissionLength() + 3 <= self.packetLengthLimit):
+                packet.acknowledgements.append(deliveredPacketID)
+                return
+
+        device.packets.append(Packet(
+            senderAddress=device.address,
+            recipientAddress=senderAddress,
+            isRecipientGroup=False,
+            availableFrom=currentTime,
+            tokensAmount=self.initialMessageTokens,
+            ID=device.allocatePacketID(),
+            acknowledgements=[deliveredPacketID],
+            length=0,
+        ))
 
 
     #1. Generowanie punktów kontaktu

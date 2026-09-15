@@ -10,7 +10,8 @@ stepsCount = 20
 currentTime = 0
 for step in range(stepsCount):
     simulation.exchangeMessages(currentTime, stepDuration)
-    simulation.moveAll(stepDuration)
     currentTime += stepDuration
+    simulation.acknowledgeDeliveredMessages(currentTime)
+    simulation.moveAll(stepDuration)
 
 simulation.printDevices()

@@ -59,6 +59,11 @@ class Device:
         self.lastMetDevicesWriteIndex = 0
         self.lastMetGroupsWriteIndex = 0
 
+        # ID przydzielane nowym pakietom tworzonym przez to urzadzenie w trakcie symulacji (np. nosnikom
+        # potwierdzen) - para (self.address, ID) musi pozostac unikalna, wiec addDevicesFromFile ustawia to
+        # pole na pierwsza wolna wartosc po wczytaniu wiadomosci z pliku
+        self.nextPacketID = 1
+
     #moves device to a place it should be after time provided in miliseconds, can hop thorugh multiple waypoints
     def move(self, time):
         reachableDistance = self.speed * time / 1000.0
@@ -181,6 +186,13 @@ class Device:
 
     def removePacket(self, packet):
         self.packets.remove(packet)
+
+
+    #przydziela kolejne, dotad nieuzyte ID dla nowego pakietu tworzonego przez to urzadzenie w trakcie symulacji
+    def allocatePacketID(self):
+        ID = self.nextPacketID
+        self.nextPacketID += 1
+        return ID
 
 
     #para (senderAddress, ID) jednoznacznie identyfikuje pakiet - sluzy do sprawdzenia,
