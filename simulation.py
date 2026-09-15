@@ -130,7 +130,6 @@ class Simulation:
         device1.move(timeForMoving)
         device2.move(timeForMoving)
 
-        returned = False
         # ta funkcja po prostu sprawdza, czy są w zasięgu będąc na swoich aktualnych pozycjach
 
         distance = self.calculateDistanceBetweenDevices(device1, device2)
@@ -139,7 +138,9 @@ class Simulation:
         device1.verticeNumber = advertiserVerticeNumber
         device1.edgePosition = advertiserEdgePosition
 
-        # to samo dla scanner (...)
+        # to samo dla scanner
+        device2.verticeNumber = scannerVerticeNumber
+        device2.edgePosition = scannerEdgePosition
 
         return distance
 
@@ -153,8 +154,11 @@ class Simulation:
 
     def getSortedContactMoments(self, timeStart, timeEnd):
         contactMoments = []
-        for advertiser in self.devices:  # advertiser
-            for scanner in self.devices:  # scanner
+        for advertiser in self.devices.values():  # advertiser
+            for scanner in self.devices.values():  # scanner
+                if advertiser is scanner:
+                    continue
+
                 advertisementTime = advertiser.getFirstAdvertisementTimeAfter(
                     timeStart)  # od time_start, wliczajac ten moment
 
@@ -166,11 +170,13 @@ class Simulation:
                         if self.areDevicesInRangeAfterTime(advertiser, scanner, advertisementTime - timeStart):
                             # distanceWhenAdvertisement jest dodawany po to, zeby posortowac po nim rosnaco i przyjmuje, ze jesli dwa urzadzenia maja advertisement w tym samym momencie, to wygrywa ten blizej
                             distanceWhenAdvertisement = self.calculateDistanceBetweenDevicesAfterTime(advertiser, scanner, advertisementTime - timeStart)
-                            contactMoments.append(advertisementTime, distanceWhenAdvertisement, advertiser, scanner)
+                            contactMoments.append((advertisementTime, distanceWhenAdvertisement, advertiser, scanner))
 
-                    advertisementTime += timeEnd
+                    advertisementTime += advertiser.advertisingInterval
 
-        contactMoments.sort  # sortuje najpierw po advertisementTime rosnaco a jesli sa dwa takie same, to po distanceWhenAdvertisement rosnaco
+        # sortuje najpierw po advertisementTime rosnaco a jesli sa dwa takie same, to po distanceWhenAdvertisement rosnaco
+        contactMoments.sort(key=lambda contactMoment: (contactMoment[0], contactMoment[1]))
+        return contactMoments
 
 
     def calculateTransmissionTime(self, device1, device2, length):
@@ -178,7 +184,7 @@ class Simulation:
         return length / transmissionSpeed
 
 
-    def transmitDirectPackets(self, advertiser, scanner, packetsAddressedToScanner, packetsAddressedToAdvertiser, currentTime, timeStart):
+    def transmitDirectPackets(self, sender, receiver, packetsAddressedToScanner, packetsAddressedToAdvertiser, currentTime, timeStart, removeFromSender=True):
         addressedToScannerPacketsCounter = 0
         addressedToAdvertiserPacketsCounter = 0
         i = 0
@@ -186,18 +192,23 @@ class Simulation:
                 packetsAddressedToScanner) or addressedToAdvertiserPacketsCounter < len(packetsAddressedToAdvertiser):
 
             # nieoptymalne rozwiazanie uzyte aby kod byl bardziej przejrzysty
-            advertiserCopy = copy.deepCopy(advertiser)
-            scannerCopy = copy.deepCopy(scanner)
-            # advertisers turn
-            if i % 2 == 0:
+            senderCopy = copy.deepcopy(sender)
+            receiverCopy = copy.deepcopy(receiver)
+
+            advertiserHasPacketLeft = addressedToScannerPacketsCounter < len(packetsAddressedToScanner)
+            scannerHasPacketLeft = addressedToAdvertiserPacketsCounter < len(packetsAddressedToAdvertiser)
+
+            # advertisers turn (o ile ma jeszcze co wyslac - jesli nie, ture przejmuje scanner, i odwrotnie)
+            if (i % 2 == 0 and advertiserHasPacketLeft) or not scannerHasPacketLeft:
                 packet = packetsAddressedToScanner[addressedToScannerPacketsCounter]
-                currentTime += self.calculateTransmissionTime(advertiser, scanner, packet.getTransmissionLength())
+                currentTime += self.calculateTransmissionTime(sender, receiver, packet.getTransmissionLength())
 
                 # funkcja ta: sprawdza, czy pakiet miesci sie w pamieci urzadzenia. Jesli tak, dodaje, jesli nie, probuje usunac pakiety ponizej limitu. Jesli nie przynosi to skutku, pakiet przepada. Po zakonczeniu aktualizuje zuzycie pamieci. Pakiet staje sie dostepny u odbiorcy od currentTime
-                scanner.addPacketIfMemoryAvailable(packet, currentTime)
+                receiver.addPacketIfMemoryAvailable(packet, currentTime)
 
-                # funkcja ta usuwa pakiet i aktualizuje zajetosc pamieci
-                advertiser.removePacket(packet)
+                # funkcja ta usuwa pakiet i aktualizuje zajetosc pamieci (pomijane, gdy nadawca ma zostac swoja kopia, np. przy sprayowaniu)
+                if removeFromSender:
+                    sender.removePacket(packet)
 
                 addressedToScannerPacketsCounter += 1
 
@@ -205,17 +216,18 @@ class Simulation:
             # scanners turn
             else:
                 packet = packetsAddressedToAdvertiser[addressedToAdvertiserPacketsCounter]
-                currentTime += self.calculateTransmissionTime(advertiser, scanner, packet.getTransmissionLength())
-                advertiser.addPacketIfMemoryAvailable(packet, currentTime)
-                scanner.removePacket(packet)
+                currentTime += self.calculateTransmissionTime(sender, receiver, packet.getTransmissionLength())
+                sender.addPacketIfMemoryAvailable(packet, currentTime)
+                if removeFromSender:
+                    receiver.removePacket(packet)
 
                 addressedToAdvertiserPacketsCounter += 1
 
             # jezeli urzadzenia opuscily swoj zasieg, to wycofaj zmiany i zerwij petle
-            if self.areDevicesInRangeAfterTime(advertiser, scanner,
+            if self.areDevicesInRangeAfterTime(sender, receiver,
                                           currentTime - timeStart) == False:  # odejmuje timeStart, bo to jest moment, w ktorym stoja urzadzenia
-                advertiser = copy.deepCopy(advertiserCopy)
-                scanner = copy.deepCopy(scannerCopy)
+                sender = copy.deepcopy(senderCopy)
+                receiver = copy.deepcopy(receiverCopy)
                 break
 
             i += 1
@@ -235,100 +247,117 @@ class Simulation:
 
             currentTime = timeContactStarted  # przechowuje czas biezacy w procesie przesylania
             # 12 bajtów na inicjację
-            currentTime += self.calculateTransmissionTime(advertiser, scanner, 12)
+            currentTime += self.calculateTransmissionTime(advertiser, scanner, 12) #6 bajtów na przedstawienie advertisera i 6 bajtów na przedstawienie scannera (address i groupAddress)
 
-            if (advertiser.busyUntil < timeContactStarted and scanner.busyUntil < timeContactStarted):
+            # jesli ktores z urzadzen jest zajete inna komunikacja, pomijamy ten kontakt w calosci
+            if not (advertiser.busyUntil < timeContactStarted and scanner.busyUntil < timeContactStarted):
+                continue
 
-                # uporządkowane liczbą tokenów malejąco
-                packetsAddressedToScanner = advertiser.getPacketsAddressedTo(scanner.address, currentTime)
-                packetsAddressedToAdvertiser = scanner.getPacketsAddressedTo(advertiser.address, currentTime)
+            advertiser.recordMeeting(scanner)
+            scanner.recordMeeting(advertiser)
 
+            # uporządkowane liczbą tokenów malejąco
+            packetsAddressedToScanner = advertiser.getPacketsAddressedTo(scanner.address, currentTime)
+            packetsAddressedToAdvertiser = scanner.getPacketsAddressedTo(advertiser.address, currentTime)
+
+            currentTime = self.transmitDirectPackets(advertiser, scanner, packetsAddressedToScanner,
+                                                           packetsAddressedToAdvertiser, currentTime, timeStart)
+            # jezeli opuscily zasieg, zakoncz cala transmisje
+            if self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart) == False:
+                advertiser.busyUntil = currentTime
+                scanner.busyUntil = currentTime
+                continue
+
+            packetsAddressedToScanner = advertiser.getPacketsAddressedToGroup(scanner.groupAddress, currentTime)
+            packetsAddressedToAdvertiser = scanner.getPacketsAddressedToGroup(advertiser.groupAddress, currentTime)
+
+            currentTime = self.transmitDirectPackets(advertiser, scanner, packetsAddressedToScanner,
+                                                           packetsAddressedToAdvertiser, currentTime, timeStart)
+            # jezeli opuscily zasieg, zakoncz cala transmisje
+            if self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart) == False:
+                advertiser.busyUntil = currentTime
+                scanner.busyUntil = currentTime
+                continue
+
+            # teraz faza spraying
+            # wymiana pakietow informujacych
+            advertiserInfoPacketLengthInBytes = advertiser.getInfoPacketLength() * 9 + 2  # zlicza informację o wszystkich pakietach advertisera, nie licząc tych, które ma dla siebie
+            currentTime += self.calculateTransmissionTime(advertiser, scanner,
+                                                     advertiserInfoPacketLengthInBytes)  # jest to info packet od advertisera do scannera
+            scannerInfoPacketLengthInBytes = scanner.getInfoPacketLength() * 9 + 2  # 2 bajty na nagłowek i po 9 na info o jednym pakiecie
+            currentTime += self.calculateTransmissionTime(advertiser, scanner, scannerInfoPacketLengthInBytes)
+
+            # wymiana pakietow z żądaniami wymaga wiedzy, które pakiety wezmie. Nie musi symulowac przekazania, bo symulator ma pelnie wiedzy
+            advertiserRequest = scanner.prepareRequestForAnotherDevice(advertiser.getAvailableMemory(),
+                                                                       currentTime)  # wybiera pakiety od tego z najwieksza liczba tokenow dopoki sie zmieszcza w pamieci advertisera, takze te grupowe
+            scannerRequest = advertiser.prepareRequestForAnotherDevice(scanner.getAvailableMemory(),
+                                                                       currentTime)  # żądanie pakietów które będą przesłane dla scannera
+
+            advertiserRequestLenInBytes = len(advertiserRequest) * 6 + 2
+            scannerRequestLenInBytes = len(scannerRequest) * 6 + 2
+
+            currentTime += self.calculateTransmissionTime(advertiser, scanner,
+                                                     advertiserRequestLenInBytes)  # 2 bajty na nagłowek i po 9 na info o jednym pakiecie
+            currentTime += self.calculateTransmissionTime(advertiser, scanner, scannerRequestLenInBytes)
+
+            # jezeli opuscily zasieg, zakoncz cala transmisje
+            if self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart) == False:
+                advertiser.busyUntil = currentTime
+                scanner.busyUntil = currentTime
+                continue
+
+            # zamienic availableMemory w device na reservedMemory i to bedzie pole na te pakiety, a zajetosc oblicza sie getAvailableMemory()
+
+            if advertiser.getAvailableMemory() >= scannerInfoPacketLengthInBytes + scannerRequestLenInBytes and scanner.getAvailableMemory() >= advertiserInfoPacketLengthInBytes + advertiserRequestLenInBytes:
+                # trzeba zajac zarowno dlugosc requestu o pakiety jak i odpowiedzi, bo request bedzie uzywany w pozniejszej fazie
+                advertiser.consumeMemory(scannerInfoPacketLengthInBytes + scannerRequestLenInBytes)
+                scanner.consumeMemory(advertiserInfoPacketLengthInBytes + advertiserRequestLenInBytes)
+
+                # te przygotowane pakiety trzeba powydzielac tokeny przez 2 i zrobic kopie i posprayowac
+                # (scannerRequest to pakiety advertisera przeznaczone dla scannera, advertiserRequest odwrotnie)
+                packetsAddressedToScanner = copy.deepcopy(scannerRequest)
+                packetsAddressedToAdvertiser = copy.deepcopy(advertiserRequest)
+
+                for packet in chain(advertiserRequest, scannerRequest):
+                    packet.tokensAmount = math.ceil(packet.tokensAmount / 2)
+
+                for packet in chain(packetsAddressedToScanner, packetsAddressedToAdvertiser):
+                    packet.tokensAmount = math.floor(packet.tokensAmount / 2)
+
+                # removeFromSender=False, bo oryginaly (advertiserRequest/scannerRequest) juz zostaly zmniejszone
+                # do ceil(tokensAmount/2) i maja zostac u swojego wlasciciela - wysylamy tylko te skopiowane kopie
                 currentTime = self.transmitDirectPackets(advertiser, scanner, packetsAddressedToScanner,
-                                                               packetsAddressedToAdvertiser, currentTime)
-                # jezeli opuscily zasieg, zakoncz cala transmisje
+                                                               packetsAddressedToAdvertiser, currentTime, timeStart,
+                                                               removeFromSender=False)
+
+                # pakiety informujace o prznoszonych pakietach jeszcze nie moga byc zapomniane, bo beda wykorzystane w koljnym kroku
+                advertiser.freeMemory(scannerRequestLenInBytes)
+                scanner.freeMemory(advertiserRequestLenInBytes)
+
+                # jezeli dopiero w trakcie sprayowania opuscily zasieg, przerywamy transmisje i zwalniamy to,
+                # co jeszcze zostalo zarezerwowane (czesc Info - Request zostalo juz zwolnione powyzej)
                 if self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart) == False:
+                    advertiser.freeMemory(scannerInfoPacketLengthInBytes)
+                    scanner.freeMemory(advertiserInfoPacketLengthInBytes)
                     advertiser.busyUntil = currentTime
                     scanner.busyUntil = currentTime
                     continue
 
-                packetsAddressedToScanner = advertiser.getPacketsAddressedToGroup(scanner.groupAddress, currentTime)
-                packetsAddressedToAdvertiser = scanner.getPacketsAddressedToGroup(advertiser.groupAddress, currentTime)
-
-                currentTime = self.transmitDirectPackets(advertiser, scanner, packetsAddressedToScanner,
-                                                               packetsAddressedToAdvertiser, currentTime)
-                # jezeli opuscily zasieg, zakoncz cala transmisje
-                if self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart) == False:
-                    advertiser.busyUntil = currentTime
-                    scanner.busyUntil = currentTime
-                    continue
-
-                # teraz faza spraying
-                # wymiana pakietow informujacych
-                advertiserInfoPacketLengthInBytes = advertiser.getInfoPacketLength() * 9 + 2  # zlicza informację o wszystkich pakietach advertisera, nie licząc tych, które ma dla siebie
-                currentTime += self.calculateTransmissionTime(advertiser, scanner,
-                                                         advertiserInfoPacketLengthInBytes)  # jest to info packet od advertisera do scannera
-                scannerInfoPacketLengthInBytes = scanner.getInfoPacketLength() * 9 + 2  # 2 bajty na nagłowek i po 9 na info o jednym pakiecie
-                currentTime += self.calculateTransmissionTime(advertiser, scanner, scannerInfoPacketLengthInBytes)
-
-                # wymiana pakietow z żądaniami wymaga wiedzy, które pakiety wezmie. Nie musi symulowac przekazania, bo symulator ma pelnie wiedzy
-                advertiserRequest = scanner.prepareRequestForAnotherDevice(advertiser.getAvailableMemory(),
-                                                                           currentTime)  # wybiera pakiety od tego z najwieksza liczba tokenow dopoki sie zmieszcza w pamieci advertisera, takze te grupowe
-                scannerRequest = advertiser.prepareRequestForAnotherDevice(scanner.getAvailableMemory(),
-                                                                           currentTime)  # żądanie pakietów które będą przesłane dla scannera
-
-                advertiserRequestLenInBytes = len(advertiserRequest) * 6 + 2
-                scannerRequestLenInBytes = len(scannerRequest) * 6 + 2
-
-                currentTime += self.calculateTransmissionTime(advertiser, scanner,
-                                                         advertiserRequestLenInBytes)  # 2 bajty na nagłowek i po 9 na info o jednym pakiecie
-                currentTime += self.calculateTransmissionTime(advertiser, scanner, scannerRequestLenInBytes)
-
-                # jezeli opuscily zasieg, zakoncz cala transmisje
-                if self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart) == False:
-                    advertiser.busyUntil = currentTime
-                    scanner.busyUntil = currentTime
-                    continue
-
-                # zamienic availableMemory w device na reservedMemory i to bedzie pole na te pakiety, a zajetosc oblicza sie getAvailableMemory()
-
-                if advertiser.getAvailableMemory() >= scannerInfoPacketLengthInBytes + scannerRequestLenInBytes and scanner.getAvailableMemory() >= advertiserInfoPacketLengthInBytes + advertiserRequestLenInBytes:
-                    # trzeba zajac zarowno dlugosc requestu o pakiety jak i odpowiedzi, bo request bedzie uzywany w pozniejszej fazie
-                    advertiser.consumeMemory(scannerInfoPacketLengthInBytes + scannerRequestLenInBytes)
-                    scanner.consumeMemory(advertiserInfoPacketLengthInBytes + advertiserRequestLenInBytes)
-
-                    # te przygotowane pakiety trzeba powydzielac tokeny przez 2 i zrobic kopie i posprayowac
-                    packetsAddressedToScanner = copy.deepcopy(advertiserRequest)
-                    packetsAddressedToAdvertiser = copy.deepcopy(scannerRequest)
-
-                    for packet in chain(advertiserRequest, scannerRequest):
-                        packet.tokensAmount = math.ceil(packet.tokensAmount / 2)
-
-                    for packet in chain(packetsAddressedToScanner, packetsAddressedToAdvertiser):
-                        packet.tokensAmount = math.floor(packet.tokensAmount / 2)
-
-                    currentTime = self.transmitDirectPackets(advertiser, scanner, packetsAddressedToScanner,
-                                                                   packetsAddressedToAdvertiser, currentTime)
-
-                    # pakiety informujace o prznoszonych pakietach jeszcze nie moga byc zapomniane, bo beda wykorzystane w koljnym kroku
-                    advertiser.freeMemory(scannerRequestLenInBytes)
-                    scanner.freeMemory(advertiserRequestLenInBytes)
-
-                if (advertiser.getAvailableMemory() < scannerInfoPacketLengthInBytes + scannerRequestLenInBytes or
-                    scanner.getAvailableMemory() < advertiserInfoPacketLengthInBytes + advertiserRequestLenInBytes or
-                    self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart) == False):
-
-                    advertiser.freeMemory(scannerInfoPacketLengthInBytes + scannerRequestLenInBytes)
-                    scanner.freeMemory(advertiserInfoPacketLengthInBytes + advertiserRequestLenInBytes)
-                    advertiser.busyUntil = currentTime
-                    scanner.busyUntil = currentTime
-                    continue
+            elif (advertiser.getAvailableMemory() < scannerInfoPacketLengthInBytes + scannerRequestLenInBytes or
+                scanner.getAvailableMemory() < advertiserInfoPacketLengthInBytes + advertiserRequestLenInBytes or
+                self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart) == False):
+                # do tego bloku trafiamy tylko gdy powyzszy warunek na starcie byl niespelniony,
+                # wiec nic jeszcze nie zostalo zarezerwowane i nie ma czego zwalniac
+                advertiser.busyUntil = currentTime
+                scanner.busyUntil = currentTime
+                continue
 
             # teraz trzeba przygotowac odnotowywanie spotkan i pobieranie
             # pamietac ze w fazie wymiany pakietow z ofertami i zadaniami jesli ktorys nie ma miejsca na ten dluzszy, to faza nie moze zostac wykonana
 
             advertiserOptimizingPacketSize = (len(advertiser.lastMetDevices) + len(
                 advertiser.lastMetGroups)) * 3 + 7  # 3 bytes per record, 7-byte header
-            scannerOptimizingPacketSize = (len(advertiser.lastMetDevices) + len(advertiser.lastMetGroups)) * 3 + 7
+            scannerOptimizingPacketSize = (len(scanner.lastMetDevices) + len(scanner.lastMetGroups)) * 3 + 7
 
             currentTime += self.calculateTransmissionTime(advertiser, scanner, advertiserOptimizingPacketSize)
             currentTime += self.calculateTransmissionTime(advertiser, scanner, scannerOptimizingPacketSize)
@@ -349,22 +378,24 @@ class Simulation:
                 advertiser.consumeMemory(scannerOptimizingPacketSize)
                 scanner.consumeMemory(advertiserOptimizingPacketSize)
 
-                advertiserOneTokenPackets = advertiser.getOneTokenPackets(currentTime)
-                scannerOneTokenPackets = scanner.getOneTokenPackets(currentTime)
+                #tu są szykowane pakiety, dla których scanner ma wyższy stosunek (liczba wystąpień adresu w lastMetDevices)/(rozmiar lastMetDevices),
+                # a po nich (w jednej list) następują pakiety, dla których ma wyższy (liczba wystąpień adresu w lastMetGroups)/(rozmiar lastMetGroups)
+                advertiserOneTokenPackets = advertiser.getOneTokenPackets(currentTime, scanner.lastMetDevices, scanner.lastMetGroups)
+                scannerOneTokenPackets = scanner.getOneTokenPackets(currentTime, advertiser.lastMetDevices, advertiser.lastMetGroups)
 
                 currentTime = self.transmitDirectPackets(advertiser, scanner, advertiserOneTokenPackets,
-                                                               scannerOneTokenPackets, currentTime)
+                                                               scannerOneTokenPackets, currentTime, timeStart)
 
                 # usuwanie tablic ostatnio widzianych
-                advertiser.consumeMemory(scannerOptimizingPacketSize)
-                scanner.consumeMemory(advertiserOptimizingPacketSize)
+                advertiser.freeMemory(scannerOptimizingPacketSize)
+                scanner.freeMemory(advertiserOptimizingPacketSize)
 
             # usuwanie pakietow z fazy sprayowania
             advertiser.freeMemory(scannerInfoPacketLengthInBytes)
             scanner.freeMemory(advertiserInfoPacketLengthInBytes)
 
-        # na koncu ustawiam obu busy, zeby nie komunikowac sie z nimi do czasu zakonczenia
-        advertiser.busyUntil = currentTime
-        scanner.busyUntil = currentTime
+            # na koncu ustawiam obu busy, zeby nie komunikowac sie z nimi do czasu zakonczenia
+            advertiser.busyUntil = currentTime
+            scanner.busyUntil = currentTime
 
 

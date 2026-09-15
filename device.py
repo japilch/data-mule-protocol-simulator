@@ -20,6 +20,8 @@ class Device:
                  transferSpeed,
                  verticeNumber=0,
                  edgePosition=0,
+                 lastMetDevicesSize=10,
+                 lastMetGroupsSize=10,
                  ):
         self.address = address
         self.groupAddress = groupAddress
@@ -39,7 +41,23 @@ class Device:
         self.verticeNumber = verticeNumber
         self.edgePosition = edgePosition
         self.busyUntil = -1
-        self.packets = []
+
+        # miejsce zajete przez pakiety, ktore beda przeslane w trakcie trwajacej wymiany,
+        # a ktorych symulator nie musi fizycznie trzymac w self.packets (patrz consumeMemory/freeMemory)
+        self.reservedMemory = 0
+
+        # pakiety z tokensAmount ponizej lub rownym tej wartosci moga zostac usuniete,
+        # jesli trzeba zrobic miejsce na nowo przychodzacy pakiet (musi byc zgodne z Simulation.low_priority_tokens)
+        self.lowPriorityTokensThreshold = 2
+
+        # bufory okrezne z adresami ostatnio napotkanych urzadzen/grup, uzywane do wyznaczania,
+        # ktore urzadzenie jest lepszym nosicielem dla pakietow z jednym tokenem (patrz recordMeeting, getOneTokenPackets)
+        self.lastMetDevicesSize = lastMetDevicesSize
+        self.lastMetGroupsSize = lastMetGroupsSize
+        self.lastMetDevices = [None] * lastMetDevicesSize
+        self.lastMetGroups = [None] * lastMetGroupsSize
+        self.lastMetDevicesWriteIndex = 0
+        self.lastMetGroupsWriteIndex = 0
 
     #moves device to a place it should be after time provided in miliseconds, can hop thorugh multiple waypoints
     def move(self, time):
@@ -79,3 +97,158 @@ class Device:
     def printCoordinates(self):
         coordinates = self.getCoordinates()
         print("device ", self.address, "x: ", coordinates[0], "y: ", coordinates[1])
+
+
+    def sortPacketsByAvailabilityTime(self):
+        self.packets.sort(key=lambda packet: packet.availableFrom)
+
+
+    #zwraca pierwszy moment >= timeStart, w ktorym urzadzenie wysyla advertisement
+    #zaklada, ze wszystkie urzadzenia licza advertisementy od globalnego czasu 0
+    def getFirstAdvertisementTimeAfter(self, timeStart):
+        return math.ceil(timeStart / self.advertisingInterval) * self.advertisingInterval
+
+
+    #sprawdza, czy w danym momencie urzadzenie ma wlaczone skanowanie
+    def isTimeInScanningWindows(self, time):
+        positionInCycle = time % self.scanInterval
+        return positionInCycle < self.scanDuration
+
+
+    #zwraca wlasne pakiety zaadresowane bezposrednio do recipientAddress, ktore sa juz dostepne
+    #(availableFrom <= currentTime), posortowane malejaco po liczbie tokenow
+    def getPacketsAddressedTo(self, recipientAddress, currentTime):
+        packets = [packet for packet in self.packets
+                   if not packet.isRecipientGroup
+                   and packet.recipientAddress == recipientAddress
+                   and packet.availableFrom <= currentTime]
+        packets.sort(key=lambda packet: packet.tokensAmount, reverse=True)
+        return packets
+
+
+    #jak getPacketsAddressedTo, ale dla pakietow grupowych zaadresowanych do groupAddress
+    def getPacketsAddressedToGroup(self, groupAddress, currentTime):
+        packets = [packet for packet in self.packets
+                   if packet.isRecipientGroup
+                   and packet.recipientAddress == groupAddress
+                   and packet.availableFrom <= currentTime]
+        packets.sort(key=lambda packet: packet.tokensAmount, reverse=True)
+        return packets
+
+
+    #ile bajtow wolnej pamieci ma urzadzenie: pojemnosc pomniejszona o pakiety faktycznie przechowywane
+    #oraz o pamiec zarezerwowana (jeszcze) nie na fizyczne pakiety, a na trwajaca wymiane (patrz consumeMemory/freeMemory)
+    def getAvailableMemory(self):
+        usedByPackets = sum(packet.getTransmissionLength() for packet in self.packets)
+        return self.availableMemory - usedByPackets - self.reservedMemory
+
+
+    def consumeMemory(self, amount):
+        self.reservedMemory += amount
+
+
+    def freeMemory(self, amount):
+        self.reservedMemory -= amount
+
+
+    #probuje dodac pakiet do pamieci urzadzenia. Jesli nie miesci sie od razu, probuje zwolnic miejsce
+    #usuwajac pakiety o niskim priorytecie (tokensAmount <= lowPriorityTokensThreshold). Jesli mimo to
+    #nie ma miejsca, pakiet przepada. Pakiet staje sie dostepny (do dalszego przesylania) od currentTime
+    def addPacketIfMemoryAvailable(self, packet, currentTime):
+        packetLength = packet.getTransmissionLength()
+
+        if packetLength > self.getAvailableMemory():
+            removablePackets = sorted(
+                (p for p in self.packets if p.tokensAmount <= self.lowPriorityTokensThreshold),
+                key=lambda p: p.tokensAmount
+            )
+            for removablePacket in removablePackets:
+                if packetLength <= self.getAvailableMemory():
+                    break
+                self.removePacket(removablePacket)
+
+        if packetLength > self.getAvailableMemory():
+            return  # nawet po probie zwolnienia miejsca pakiet sie nie miesci - zostaje utracony
+
+        packet.availableFrom = currentTime
+        self.packets.append(packet)
+
+
+    def removePacket(self, packet):
+        self.packets.remove(packet)
+
+
+    #liczba wlasnych pakietow, ktore warto dalej rozglaszac innym urzadzeniom,
+    #czyli wszystkie poza tymi, ktore sa juz u swojego finalnego odbiorcy
+    def getInfoPacketLength(self):
+        count = 0
+        for packet in self.packets:
+            if not packet.isRecipientGroup and packet.recipientAddress == self.address:
+                continue
+            if packet.isRecipientGroup and packet.recipientAddress == self.groupAddress:
+                continue
+            count += 1
+        return count
+
+
+    #wybiera z wlasnych pakietow te, ktore zostana zaoferowane innemu urzadzeniu w fazie sprayowania:
+    #zaczynajac od pakietu z najwieksza liczba tokenow, dopoki miesza sie w podanym limicie pamieci (availableMemory
+    #odbiorcy). Pakiety juz u finalnego odbiorcy oraz pakiety z jednym tokenem (obslugiwane osobno,
+    #patrz getOneTokenPackets) sa pomijane
+    def prepareRequestForAnotherDevice(self, availableMemory, currentTime):
+        candidates = [packet for packet in self.packets
+                      if packet.availableFrom <= currentTime
+                      and packet.tokensAmount > 1
+                      and not (not packet.isRecipientGroup and packet.recipientAddress == self.address)
+                      and not (packet.isRecipientGroup and packet.recipientAddress == self.groupAddress)]
+        candidates.sort(key=lambda packet: packet.tokensAmount, reverse=True)
+
+        selectedPackets = []
+        usedMemory = 0
+        for packet in candidates:
+            packetLength = packet.getTransmissionLength()
+            if usedMemory + packetLength <= availableMemory:
+                selectedPackets.append(packet)
+                usedMemory += packetLength
+
+        return selectedPackets
+
+
+    #odnotowuje spotkanie z otherDevice w buforach okreznych lastMetDevices/lastMetGroups,
+    #nadpisujac najstarszy wpis, gdy bufor jest juz pelny
+    def recordMeeting(self, otherDevice):
+        self.lastMetDevices[self.lastMetDevicesWriteIndex] = otherDevice.address
+        self.lastMetDevicesWriteIndex = (self.lastMetDevicesWriteIndex + 1) % self.lastMetDevicesSize
+
+        self.lastMetGroups[self.lastMetGroupsWriteIndex] = otherDevice.groupAddress
+        self.lastMetGroupsWriteIndex = (self.lastMetGroupsWriteIndex + 1) % self.lastMetGroupsSize
+
+
+    #wybiera wlasne pakiety z jednym tokenem (nie da sie ich juz podzielic przez sprayowanie), dla ktorych
+    #drugie urzadzenie spotykalo ich odbiorce (adres lub grupe) czesciej niz my - taki pakiet oddajemy mu,
+    #bo ma wieksza szanse dostarczyc go dalej. Najpierw pakiety wygrane dzieki lastMetDevices, potem te
+    #wygrane dzieki lastMetGroups. otherLastMetDevices/otherLastMetGroups to bufory drugiego urzadzenia
+    def getOneTokenPackets(self, currentTime, otherLastMetDevices, otherLastMetGroups):
+        deviceBasedPackets = []
+        groupBasedPackets = []
+
+        for packet in self.packets:
+            if packet.tokensAmount != 1 or packet.availableFrom > currentTime:
+                continue
+
+            if packet.isRecipientGroup:
+                if packet.recipientAddress == self.groupAddress:
+                    continue  # juz u siebie
+                ownRatio = self.lastMetGroups.count(packet.recipientAddress) / self.lastMetGroupsSize
+                otherRatio = otherLastMetGroups.count(packet.recipientAddress) / len(otherLastMetGroups)
+                if otherRatio > ownRatio:
+                    groupBasedPackets.append(packet)
+            else:
+                if packet.recipientAddress == self.address:
+                    continue  # juz u siebie
+                ownRatio = self.lastMetDevices.count(packet.recipientAddress) / self.lastMetDevicesSize
+                otherRatio = otherLastMetDevices.count(packet.recipientAddress) / len(otherLastMetDevices)
+                if otherRatio > ownRatio:
+                    deviceBasedPackets.append(packet)
+
+        return deviceBasedPackets + groupBasedPackets
