@@ -183,6 +183,12 @@ class Device:
         self.packets.remove(packet)
 
 
+    #para (senderAddress, ID) jednoznacznie identyfikuje pakiet - sluzy do sprawdzenia,
+    #czy urzadzenie juz go posiada (np. zeby nie oferowac mu ponownie tego samego pakietu)
+    def hasPacket(self, senderAddress, ID):
+        return any(packet.senderAddress == senderAddress and packet.ID == ID for packet in self.packets)
+
+
     #liczba wlasnych pakietow, ktore warto dalej rozglaszac innym urzadzeniom, czyli tych juz dostepnych
     #(availableFrom <= currentTime) i pominiecie tych, ktore sa juz u swojego finalnego odbiorcy
     def getInfoPacketLength(self, currentTime):
@@ -198,16 +204,17 @@ class Device:
         return count
 
 
-    #wybiera z wlasnych pakietow te, ktore zostana zaoferowane innemu urzadzeniu w fazie sprayowania:
+    #wybiera z wlasnych pakietow te, ktore zostana zaoferowane otherDevice w fazie sprayowania:
     #zaczynajac od pakietu z najwieksza liczba tokenow, dopoki miesza sie w podanym limicie pamieci (availableMemory
-    #odbiorcy). Pakiety juz u finalnego odbiorcy oraz pakiety z jednym tokenem (obslugiwane osobno,
-    #patrz getOneTokenPackets) sa pomijane
-    def prepareRequestForAnotherDevice(self, availableMemory, currentTime):
+    #otherDevice). Pakiety juz u finalnego odbiorcy, pakiety ktore otherDevice juz posiada (para senderAddress+ID)
+    #oraz pakiety z jednym tokenem (obslugiwane osobno, patrz getOneTokenPackets) sa pomijane
+    def prepareRequestForAnotherDevice(self, availableMemory, currentTime, otherDevice):
         candidates = [packet for packet in self.packets
                       if packet.availableFrom <= currentTime
                       and packet.tokensAmount > 1
                       and not (not packet.isRecipientGroup and packet.recipientAddress == self.address)
-                      and not (packet.isRecipientGroup and packet.recipientAddress == self.groupAddress)]
+                      and not (packet.isRecipientGroup and packet.recipientAddress == self.groupAddress)
+                      and not otherDevice.hasPacket(packet.senderAddress, packet.ID)]
         candidates.sort(key=lambda packet: packet.tokensAmount, reverse=True)
 
         selectedPackets = []
@@ -232,10 +239,10 @@ class Device:
 
 
     #wybiera wlasne pakiety z jednym tokenem (nie da sie ich juz podzielic przez sprayowanie), dla ktorych
-    #drugie urzadzenie spotykalo ich odbiorce (adres lub grupe) czesciej niz my - taki pakiet oddajemy mu,
+    #otherDevice spotykalo ich odbiorce (adres lub grupe) czesciej niz my - taki pakiet oddajemy mu,
     #bo ma wieksza szanse dostarczyc go dalej. Najpierw pakiety wygrane dzieki lastMetDevices, potem te
-    #wygrane dzieki lastMetGroups. otherLastMetDevices/otherLastMetGroups to bufory drugiego urzadzenia
-    def getOneTokenPackets(self, currentTime, otherLastMetDevices, otherLastMetGroups):
+    #wygrane dzieki lastMetGroups. Pakiety, ktore otherDevice juz posiada (para senderAddress+ID), sa pomijane
+    def getOneTokenPackets(self, currentTime, otherDevice):
         deviceBasedPackets = []
         groupBasedPackets = []
 
@@ -243,18 +250,21 @@ class Device:
             if packet.tokensAmount != 1 or packet.availableFrom > currentTime:
                 continue
 
+            if otherDevice.hasPacket(packet.senderAddress, packet.ID):
+                continue
+
             if packet.isRecipientGroup:
                 if packet.recipientAddress == self.groupAddress:
                     continue  # juz u siebie
                 ownRatio = self.lastMetGroups.count(packet.recipientAddress) / self.lastMetGroupsSize
-                otherRatio = otherLastMetGroups.count(packet.recipientAddress) / len(otherLastMetGroups)
+                otherRatio = otherDevice.lastMetGroups.count(packet.recipientAddress) / otherDevice.lastMetGroupsSize
                 if otherRatio > ownRatio:
                     groupBasedPackets.append(packet)
             else:
                 if packet.recipientAddress == self.address:
                     continue  # juz u siebie
                 ownRatio = self.lastMetDevices.count(packet.recipientAddress) / self.lastMetDevicesSize
-                otherRatio = otherLastMetDevices.count(packet.recipientAddress) / len(otherLastMetDevices)
+                otherRatio = otherDevice.lastMetDevices.count(packet.recipientAddress) / otherDevice.lastMetDevicesSize
                 if otherRatio > ownRatio:
                     deviceBasedPackets.append(packet)
 

@@ -284,14 +284,14 @@ class Simulation:
             advertiserInfoPacketLengthInBytes = advertiser.getInfoPacketLength(currentTime) * 9 + 2  # zlicza informację o wszystkich pakietach advertisera, nie licząc tych, które ma dla siebie
             currentTime += self.calculateTransmissionTime(advertiser, scanner,
                                                      advertiserInfoPacketLengthInBytes)  # jest to info packet od advertisera do scannera
-            scannerInfoPacketLengthInBytes = scanner.getInfoPacketLength(currentTime) * 9 + 2  # 2 bajty na nagłowek i po 9 na info o jednym pakiecie
+            scannerInfoPacketLengthInBytes = scanner.getInfoPacketLength(currentTime) * 9 + 2  # 2 bajty na nagłowek i po 9 na info o jednym pakiecie: 3 na senderAddress, 3 na rozmiar i 3 na id
             currentTime += self.calculateTransmissionTime(advertiser, scanner, scannerInfoPacketLengthInBytes)
 
             # wymiana pakietow z żądaniami wymaga wiedzy, które pakiety wezmie. Nie musi symulowac przekazania, bo symulator ma pelnie wiedzy
             advertiserRequest = scanner.prepareRequestForAnotherDevice(advertiser.getAvailableMemory(currentTime),
-                                                                       currentTime)  # wybiera pakiety od tego z najwieksza liczba tokenow dopoki sie zmieszcza w pamieci advertisera, takze te grupowe
+                                                                       currentTime, advertiser)  # wybiera pakiety od tego z najwieksza liczba tokenow dopoki sie zmieszcza w pamieci advertisera, takze te grupowe
             scannerRequest = advertiser.prepareRequestForAnotherDevice(scanner.getAvailableMemory(currentTime),
-                                                                       currentTime)  # żądanie pakietów które będą przesłane dla scannera
+                                                                       currentTime, scanner)  # żądanie pakietów które będą przesłane dla scannera
 
             advertiserRequestLenInBytes = len(advertiserRequest) * 6 + 2
             scannerRequestLenInBytes = len(scannerRequest) * 6 + 2
@@ -352,6 +352,8 @@ class Simulation:
                 scanner.busyUntil = currentTime
                 continue
 
+#faza optymalizacji
+
             # teraz trzeba przygotowac odnotowywanie spotkan i pobieranie
             # pamietac ze w fazie wymiany pakietow z ofertami i zadaniami jesli ktorys nie ma miejsca na ten dluzszy, to faza nie moze zostac wykonana
 
@@ -380,8 +382,9 @@ class Simulation:
 
                 #tu są szykowane pakiety, dla których scanner ma wyższy stosunek (liczba wystąpień adresu w lastMetDevices)/(rozmiar lastMetDevices),
                 # a po nich (w jednej list) następują pakiety, dla których ma wyższy (liczba wystąpień adresu w lastMetGroups)/(rozmiar lastMetGroups)
-                advertiserOneTokenPackets = advertiser.getOneTokenPackets(currentTime, scanner.lastMetDevices, scanner.lastMetGroups)
-                scannerOneTokenPackets = scanner.getOneTokenPackets(currentTime, advertiser.lastMetDevices, advertiser.lastMetGroups)
+                # (pakiety, ktore druga strona juz posiada, sa pomijane wewnatrz getOneTokenPackets)
+                advertiserOneTokenPackets = advertiser.getOneTokenPackets(currentTime, scanner)
+                scannerOneTokenPackets = scanner.getOneTokenPackets(currentTime, advertiser)
 
                 currentTime = self.transmitDirectPackets(advertiser, scanner, advertiserOneTokenPackets,
                                                                scannerOneTokenPackets, currentTime, timeStart)
