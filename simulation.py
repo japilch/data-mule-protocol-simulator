@@ -138,7 +138,7 @@ class Simulation:
     #ze wspolnej puli), zaczynajac od tych z najmniejsza liczba tokenow. Odebrany pakiet indywidualny jest
     #potwierdzany, a potem (tak jak pakiet grupowy) usuwany. Czyste nosniki potwierdzen licza sie do limitu,
     #ale nie sa potwierdzane, zeby nie tworzyc niekonczacej sie historii potwierdzen. Pakiety wyslane przez samo
-    #urzadzenie (np. do jego wlasnej grupy) nie sa przez nie odbierane
+    #urzadzenie (np. do jego wlasnej grupy) nie sa przez nie odbierane. packetsPerDevice=None oznacza brak limitu
     def receiveAndAcknowledge(self, currentTime, packetsPerDevice):
         for device in self.devices.values():
             deliveredPackets = [packet for packet in device.packets
@@ -152,6 +152,11 @@ class Simulation:
                 if not packet.isRecipientGroup and not packet.isAcknowledgementCarrier():
                     self.acknowledgePacket(device, packet.senderAddress, packet.ID, currentTime)
                 device.removePacket(packet)
+
+
+    #jak receiveAndAcknowledge, ale bez limitu - kazde urzadzenie odbiera wszystkie dostarczone do siebie lub swojej grupy pakiety
+    def receiveAllAndAcknowledge(self, currentTime):
+        self.receiveAndAcknowledge(currentTime, None)
 
 
     #dopisuje potwierdzenie (ID odebranego pakietu) do pierwszego pakietu, ktory device wyslalo do senderAddress
