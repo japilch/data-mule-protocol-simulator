@@ -22,3 +22,7 @@ class Packet:
 
     def getTransmissionLength(self):
         return 3 + 3 + 1 + 3 + 2 + 1 + 3*len(self.acknowledgements) + 1 + self.length
+
+    #pakiet bez tresci, sluzacy wylacznie do przeniesienia potwierdzen
+    def isAcknowledgementCarrier(self):
+        return self.length == 0 and len(self.acknowledgements) > 0

@@ -102,43 +102,66 @@ class Simulation:
         return self.devices[ID]
 
 
-    #wystawia potwierdzenia dostarczenia bezposrednich wiadomosci (tych, ktore urzadzenie ma we wlasnych
-    #packets, bo sa do niego zaadresowane) i usuwa je, traktujac wystawienie potwierdzenia jako ich przetworzenie.
-    #Duplikaty tej samej wiadomosci (ta sama para senderAddress+ID) dostaja jedno wspolne potwierdzenie,
-    #ale wszystkie kopie sa usuwane. Pakiety bedace czystymi nosnikami potwierdzen (length == 0 i niepuste
-    #acknowledgements) nie generuja wlasnego potwierdzenia - sa tylko usuwane jako przetworzone
-    def acknowledgeDeliveredMessages(self, currentTime):
-        for device in self.devices.values():
-            deliveredPackets = [packet for packet in device.packets
-                                 if not packet.isRecipientGroup and packet.recipientAddress == device.address
-                                 and packet.availableFrom <= currentTime]
+    #Sprzata po komunikacji na urzadzeniach z devices (pakiety z availableFrom > currentTime traktuje jak
+    #nieistniejace). Dla kazdego z nich usuwa:
+    #1. duplikaty, czyli pakiety o tym samym senderAddress i ID - zostaje ten z najwieksza liczba tokenow
+    #   (przy remisie pierwszy na liscie)
+    #2. pakiety zaadresowane indywidualnie, ktorych odbior potwierdza ktorykolwiek pakiet na urzadzeniu
+    #   (patrz acknowledgePacket: acknowledgements to lista ID, a nadawca potwierdzanej wiadomosci to
+    #   recipientAddress pakietu-nosnika). Potwierdzenia zbieramy przed usuwaniem czegokolwiek, wiec licza sie
+    #   tez te niesione przez pakiety, ktore za chwile zostana usuniete (lancuch potwierdzen, duplikaty)
+    def cleanupAfterCommunication(self, currentTime, devices):
+        for device in devices:
+            availablePackets = [packet for packet in device.packets if packet.availableFrom <= currentTime]
 
             acknowledgedSenderAndID = set()
+            for packet in availablePackets:
+                if not packet.isRecipientGroup:
+                    for acknowledgedID in packet.acknowledgements:
+                        acknowledgedSenderAndID.add((packet.recipientAddress, acknowledgedID))
 
-            for packet in deliveredPackets:
-                isAcknowledgementCarrier = packet.length == 0 and len(packet.acknowledgements) > 0
-                if isAcknowledgementCarrier:
-                    continue
-
+            packetToKeep = {}
+            for packet in availablePackets:
                 key = (packet.senderAddress, packet.ID)
-                if key in acknowledgedSenderAndID:
-                    continue
-                acknowledgedSenderAndID.add(key)
+                if key not in packetToKeep or packet.tokensAmount > packetToKeep[key].tokensAmount:
+                    packetToKeep[key] = packet
 
-                self.acknowledgePacket(device, packet.senderAddress, packet.ID, currentTime)
+            for packet in availablePackets:
+                key = (packet.senderAddress, packet.ID)
+                isDuplicate = packetToKeep[key] is not packet
+                isAcknowledged = not packet.isRecipientGroup and key in acknowledgedSenderAndID
+                if isDuplicate or isAcknowledged:
+                    device.removePacket(packet)
 
-            for packet in deliveredPackets:
+
+    #Kazde urzadzenie odbiera do packetsPerDevice pakietow dostarczonych do siebie (indywidualnych i grupowych,
+    #ze wspolnej puli), zaczynajac od tych z najmniejsza liczba tokenow. Odebrany pakiet indywidualny jest
+    #potwierdzany, a potem (tak jak pakiet grupowy) usuwany. Czyste nosniki potwierdzen licza sie do limitu,
+    #ale nie sa potwierdzane, zeby nie tworzyc niekonczacej sie historii potwierdzen. Pakiety wyslane przez samo
+    #urzadzenie (np. do jego wlasnej grupy) nie sa przez nie odbierane
+    def receiveAndAcknowledge(self, currentTime, packetsPerDevice):
+        for device in self.devices.values():
+            deliveredPackets = [packet for packet in device.packets
+                                 if packet.availableFrom <= currentTime
+                                 and packet.senderAddress != device.address
+                                 and ((not packet.isRecipientGroup and packet.recipientAddress == device.address)
+                                      or (packet.isRecipientGroup and packet.recipientAddress == device.groupAddress))]
+            deliveredPackets.sort(key=lambda packet: packet.tokensAmount)
+
+            for packet in deliveredPackets[:packetsPerDevice]:
+                if not packet.isRecipientGroup and not packet.isAcknowledgementCarrier():
+                    self.acknowledgePacket(device, packet.senderAddress, packet.ID, currentTime)
                 device.removePacket(packet)
 
 
-    #szuka w packets urzadzenia device pakietu nadajacego sie na nosnik potwierdzenia dla senderAddress (pelna
-    #liczba tokenow i miejsce na dodatkowe 3 bajty potwierdzenia), a jesli takiego nie znajdzie, tworzy nowy,
-    #dedykowany pakiet bez tresci (length=0), sluzacy wylacznie do przeniesienia potwierdzenia
+    #dopisuje potwierdzenie (ID odebranego pakietu) do pierwszego pakietu, ktory device wyslalo do senderAddress
+    #(nadawca zawsze nadaje pakietom initialMessageTokens) i ktory pomiesci jeszcze 3 bajty potwierdzenia;
+    #jesli takiego nie ma, tworzy nowy pakiet bez tresci (length=0), sluzacy wylacznie do przeniesienia potwierdzenia
     def acknowledgePacket(self, device, senderAddress, deliveredPacketID, currentTime):
         for packet in device.packets:
             if (not packet.isRecipientGroup
                     and packet.recipientAddress == senderAddress
-                    and packet.tokensAmount == self.initialMessageTokens
+                    and packet.senderAddress == device.address
                     and packet.availableFrom <= currentTime
                     and packet.getTransmissionLength() + 3 <= self.packetLengthLimit):
                 packet.acknowledgements.append(deliveredPacketID)
@@ -306,6 +329,7 @@ class Simulation:
 
             # jesli ktores z urzadzen jest zajete inna komunikacja, pomijamy ten kontakt w calosci
             if not (advertiser.busyUntil < timeContactStarted and scanner.busyUntil < timeContactStarted):
+                self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
                 continue
 
             advertiser.recordMeeting(scanner)
@@ -321,6 +345,7 @@ class Simulation:
             if self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart) == False:
                 advertiser.busyUntil = currentTime
                 scanner.busyUntil = currentTime
+                self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
                 continue
 
             packetsAddressedToScanner = advertiser.getPacketsAddressedToGroup(scanner.groupAddress, currentTime)
@@ -332,6 +357,7 @@ class Simulation:
             if self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart) == False:
                 advertiser.busyUntil = currentTime
                 scanner.busyUntil = currentTime
+                self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
                 continue
 
             # teraz faza spraying
@@ -359,6 +385,7 @@ class Simulation:
             if self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart) == False:
                 advertiser.busyUntil = currentTime
                 scanner.busyUntil = currentTime
+                self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
                 continue
 
             # zamienic availableMemory w device na reservedMemory i to bedzie pole na te pakiety, a zajetosc oblicza sie getAvailableMemory()
@@ -396,6 +423,7 @@ class Simulation:
                     scanner.freeMemory(advertiserInfoPacketLengthInBytes)
                     advertiser.busyUntil = currentTime
                     scanner.busyUntil = currentTime
+                    self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
                     continue
 
             elif (advertiser.getAvailableMemory(currentTime) < scannerInfoPacketLengthInBytes + scannerRequestLenInBytes or
@@ -405,6 +433,7 @@ class Simulation:
                 # wiec nic jeszcze nie zostalo zarezerwowane i nie ma czego zwalniac
                 advertiser.busyUntil = currentTime
                 scanner.busyUntil = currentTime
+                self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
                 continue
 
 #faza optymalizacji
@@ -429,6 +458,7 @@ class Simulation:
             if self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart) == False:
                 advertiser.busyUntil = currentTime
                 scanner.busyUntil = currentTime
+                self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
                 continue
 
             if advertiser.getAvailableMemory(currentTime) >= scannerOptimizingPacketSize and scanner.getAvailableMemory(currentTime) >= advertiserOptimizingPacketSize:
@@ -455,5 +485,6 @@ class Simulation:
             # na koncu ustawiam obu busy, zeby nie komunikowac sie z nimi do czasu zakonczenia
             advertiser.busyUntil = currentTime
             scanner.busyUntil = currentTime
+            self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
 
 

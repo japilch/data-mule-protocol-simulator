@@ -20,8 +20,8 @@ class Device:
                  transferSpeed,
                  verticeNumber=0,
                  edgePosition=0,
-                 lastMetDevicesSize=10,
-                 lastMetGroupsSize=10,
+                 lastMetDevicesSize=250,
+                 lastMetGroupsSize=500,
                  ):
         self.address = address
         self.groupAddress = groupAddress
