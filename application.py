@@ -1,12 +1,12 @@
 #application.py
 from simulation import Simulation
-from metrics import printEnergyConsumption
+from metrics import printEnergyConsumption, printDeliveryMetrics
 
 simulation = Simulation()
-simulation.addDevicesFromFile("data/devices/devices2.json", "data/messages/messages2.json")
+simulation.addDevicesFromFile("data/devices/devices2.json", "data/messages/messages3.json")
 
 stepDuration = 1000  # w milisekundach
-stepsCount = 20
+stepsCount = 200
 packetsReceivedPerStep = 5  # ile pakietow kazde urzadzenie odbiera (i potwierdza) w jednym kroku
 metricsEveryStep = 5  # co ile krokow wypisywac metryki
 
@@ -20,5 +20,6 @@ for step in range(stepsCount):
 
     if step % metricsEveryStep == 0:
         printEnergyConsumption(simulation, currentTime)
+        printDeliveryMetrics(simulation, currentTime)
 
 simulation.printDevices()

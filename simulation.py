@@ -17,6 +17,11 @@ class Simulation:
         self.initialMessageTokens = 16
         self.packetLengthLimit = 4986 #14 bytes are used for packet header
 
+        # dane do metryk dostarczania - dotycza tylko wiadomosci indywidualnych (nie grupowych)
+        self._messageAvailableFrom = {}  # {(senderAddress, ID): availableFrom} dla kazdej wiadomosci wczytanej z pliku
+        self._deliveredAt = {}  # {(senderAddress, ID): currentTime pierwszego dostarczenia do adresata}
+        self._acknowledgedAt = {}  # {(senderAddress, ID): currentTime pierwszego dotarcia potwierdzenia do nadawcy}
+
 
     def printDevices(self):
         for ID, device in self.devices.items():
@@ -90,6 +95,11 @@ class Simulation:
                 ID += 1
             device.nextPacketID = ID  # pierwsze wolne ID dla pakietow tworzonych pozniej przez to urzadzenie
 
+            # rejestrujemy "pierwsze wersje" wiadomosci indywidualnych na potrzeby metryk dostarczania
+            for packet in device.packets:
+                if not packet.isRecipientGroup:
+                    self._messageAvailableFrom[(packet.senderAddress, packet.ID)] = packet.availableFrom
+
             self.devices[device.address] = device
 
 
@@ -110,6 +120,8 @@ class Simulation:
     #   (patrz acknowledgePacket: acknowledgements to lista ID, a nadawca potwierdzanej wiadomosci to
     #   recipientAddress pakietu-nosnika). Potwierdzenia zbieramy przed usuwaniem czegokolwiek, wiec licza sie
     #   tez te niesione przez pakiety, ktore za chwile zostana usuniete (lancuch potwierdzen, duplikaty)
+    #Po drodze odnotowuje (na potrzeby metryk) pierwsze dostarczenie wiadomosci do jej adresata i pierwsze
+    #dotarcie potwierdzenia "do domu", czyli do urzadzenia, ktore oryginalnie wyslalo potwierdzana wiadomosc
     def cleanupAfterCommunication(self, currentTime, devices):
         for device in devices:
             availablePackets = [packet for packet in device.packets if packet.availableFrom <= currentTime]
@@ -119,6 +131,15 @@ class Simulation:
                 if not packet.isRecipientGroup:
                     for acknowledgedID in packet.acknowledgements:
                         acknowledgedSenderAndID.add((packet.recipientAddress, acknowledgedID))
+
+                        # potwierdzenie dotarlo do celu tylko gdy nosnik jest juz u adresata potwierdzenia (nadawcy oryginalnej wiadomosci)
+                        if packet.recipientAddress == device.address:
+                            self._acknowledgedAt.setdefault((device.address, acknowledgedID), currentTime)
+
+                # dostarczenie wlasciwej wiadomosci (nie samego nosnika potwierdzenia) do jej adresata
+                if (not packet.isRecipientGroup and packet.recipientAddress == device.address
+                        and packet.senderAddress != device.address and not packet.isAcknowledgementCarrier()):
+                    self._deliveredAt.setdefault((packet.senderAddress, packet.ID), currentTime)
 
             packetToKeep = {}
             for packet in availablePackets:
@@ -295,6 +316,38 @@ class Simulation:
     #zwraca {adres urzadzenia: consumedPower} dla wszystkich urzadzen - zuzycie energii skumulowane od t=0, w uAh
     def getPowerConsumption(self):
         return {address: device.consumedPower for address, device in self.devices.items()}
+
+
+    #liczba wiadomosci indywidualnych, ktore sa juz dostepne (availableFrom <= currentTime) - mianownik
+    #wspolczynnikow dostarczenia
+    def _countAvailableMessages(self, currentTime):
+        return sum(1 for availableFrom in self._messageAvailableFrom.values() if availableFrom <= currentTime)
+
+
+    #(liczba dostarczonych wiadomosci indywidualnych) / (liczba juz dostepnych wiadomosci indywidualnych).
+    #Kazda wiadomosc liczy sie najwyzej raz, niezaleznie od liczby kopii/ponownych dostarczen
+    def getDeliveryRatio(self, currentTime):
+        availableCount = self._countAvailableMessages(currentTime)
+        if availableCount == 0:
+            return 0.0
+        return len(self._deliveredAt) / availableCount
+
+
+    #jak getDeliveryRatio, ale liczy tylko te wiadomosci, dla ktorych potwierdzenie odbioru wrocilo do nadawcy
+    def getConfirmedDeliveryRatio(self, currentTime):
+        availableCount = self._countAvailableMessages(currentTime)
+        if availableCount == 0:
+            return 0.0
+        return len(self._acknowledgedAt) / availableCount
+
+
+    #sredni czas (w ms) od momentu gdy wiadomosc stala sie dostepna (availableFrom) do momentu jej pierwszego
+    #dostarczenia do adresata. Liczony tylko dla wiadomosci, ktore juz zostaly dostarczone
+    def getAverageTimeInNetwork(self):
+        if not self._deliveredAt:
+            return 0.0
+        totalTime = sum(deliveredTime - self._messageAvailableFrom[key] for key, deliveredTime in self._deliveredAt.items())
+        return totalTime / len(self._deliveredAt)
 
 
     #przed kazda naprzemienna wymiana pakietow (transmitDirectPackets) obie strony ogłaszają sobie
