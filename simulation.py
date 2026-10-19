@@ -53,8 +53,8 @@ class Simulation:
                 isRecipientGroup = message['isRecipientGroup'],
                 availableFrom = message['availableFrom'],
                 tokensAmount = self.initialMessageTokens,
-                ID = message['id'],
-                acknowledgements = message['acknowledgements'],
+                ID = None,  # nadpisywane nizej, po posortowaniu pakietow urzadzenia po availableFrom
+                acknowledgements = message.get('acknowledgements', []),  # swiezo wczytana wiadomosc nie ma jeszcze potwierdzen
                 length = message['length']
             )
 
@@ -107,10 +107,6 @@ class Simulation:
     def moveAll(self, timeStep):
         for device in self.devices.values():
             device.move(timeStep)
-
-    def getDeviceById(self, ID):
-        return self.devices[ID]
-
 
     #Sprzata po komunikacji na urzadzeniach z devices (pakiety z availableFrom > currentTime traktuje jak
     #nieistniejace). Dla kazdego z nich usuwa:
@@ -203,15 +199,6 @@ class Simulation:
             acknowledgements=[deliveredPacketID],
             length=0,
         ))
-
-
-    #1. Generowanie punktów kontaktu
-
-    #timeStart to czas początku aktualnej tury
-    #timeEnd to jej koniec
-
-    # wiadomosci z liczba tokenow <= tego progu mozna usuwac jesli zajdzie potrzeba przyjecia nowej wiadomosci
-    low_priority_tokens = 2
 
 
     def calculateDistanceBetweenDevices(self, device1, device2):
@@ -408,8 +395,8 @@ class Simulation:
                 addressedToAdvertiserPacketsCounter += 1
 
             # jezeli urzadzenia opuscily swoj zasieg, to wycofaj zmiany i zerwij petle
-            if self.areDevicesInRangeAfterTime(sender, receiver,
-                                          currentTime - timeStart) == False:  # odejmuje timeStart, bo to jest moment, w ktorym stoja urzadzenia
+            # (odejmuje timeStart, bo to jest moment, w ktorym stoja urzadzenia)
+            if not self.areDevicesInRangeAfterTime(sender, receiver, currentTime - timeStart):
                 sender = copy.deepcopy(senderCopy)
                 receiver = copy.deepcopy(receiverCopy)
                 break
@@ -455,7 +442,7 @@ class Simulation:
             currentTime = self.transmitDirectPackets(advertiser, scanner, packetsAddressedToScanner,
                                                            packetsAddressedToAdvertiser, currentTime, timeStart)
             # jezeli opuscily zasieg, zakoncz cala transmisje
-            if self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart) == False:
+            if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
                 advertiser.busyUntil = currentTime
                 scanner.busyUntil = currentTime
                 self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
@@ -467,7 +454,7 @@ class Simulation:
             currentTime = self.transmitDirectPackets(advertiser, scanner, packetsAddressedToScanner,
                                                            packetsAddressedToAdvertiser, currentTime, timeStart)
             # jezeli opuscily zasieg, zakoncz cala transmisje
-            if self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart) == False:
+            if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
                 advertiser.busyUntil = currentTime
                 scanner.busyUntil = currentTime
                 self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
@@ -504,7 +491,7 @@ class Simulation:
             currentTime += scannerRequestTime
 
             # jezeli opuscily zasieg, zakoncz cala transmisje
-            if self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart) == False:
+            if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
                 advertiser.busyUntil = currentTime
                 scanner.busyUntil = currentTime
                 self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
@@ -540,7 +527,7 @@ class Simulation:
 
                 # jezeli dopiero w trakcie sprayowania opuscily zasieg, przerywamy transmisje i zwalniamy to,
                 # co jeszcze zostalo zarezerwowane (czesc Info - Request zostalo juz zwolnione powyzej)
-                if self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart) == False:
+                if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
                     advertiser.freeMemory(scannerInfoPacketLengthInBytes)
                     scanner.freeMemory(advertiserInfoPacketLengthInBytes)
                     advertiser.busyUntil = currentTime
@@ -550,7 +537,7 @@ class Simulation:
 
             elif (advertiser.getAvailableMemory(currentTime) < scannerInfoPacketLengthInBytes + scannerRequestLenInBytes or
                 scanner.getAvailableMemory(currentTime) < advertiserInfoPacketLengthInBytes + advertiserRequestLenInBytes or
-                self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart) == False):
+                not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart)):
                 # do tego bloku trafiamy tylko gdy powyzszy warunek na starcie byl niespelniony,
                 # wiec nic jeszcze nie zostalo zarezerwowane i nie ma czego zwalniac
                 advertiser.busyUntil = currentTime
@@ -558,10 +545,7 @@ class Simulation:
                 self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
                 continue
 
-#faza optymalizacji
-
-            # teraz trzeba przygotowac odnotowywanie spotkan i pobieranie
-            # pamietac ze w fazie wymiany pakietow z ofertami i zadaniami jesli ktorys nie ma miejsca na ten dluzszy, to faza nie moze zostac wykonana
+            # faza optymalizacji: wymiana tablic ostatnio widzianych urzadzen/grup (patrz recordMeeting/getOneTokenPackets)
 
             advertiserOptimizingPacketSize = (len(advertiser.lastMetDevices) + len(
                 advertiser.lastMetGroups)) * 3 + 7  # 3 bytes per record, 7-byte header
@@ -575,14 +559,8 @@ class Simulation:
             self.chargeTransmissionEnergy(scanner, advertiser, scannerOptimizingTime)
             currentTime += scannerOptimizingTime
 
-            # #wymiana pakietow informujacych
-            # advertiserOneTokenRequest = advertiser.getOneTokenPacketLength()*9+2 #zlicza informację o pakietach advertisera z tokens = 1, nie licząc tych, które ma dla siebie
-            # currentTime += calculateTransmissionTime(advertiser, scanner, advertiserOneTokenRequest)
-            # scannerOneTokenRequest = scanner.getOneTokenPacketLength()*9+2 #2 bajty naglowka
-            # currentTime += calculateTransmissionTime(advertiser, scanner, scannerOneTokenRequest)
-
             # jezeli opuscily zasieg, zakoncz cala transmisje
-            if self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart) == False:
+            if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
                 advertiser.busyUntil = currentTime
                 scanner.busyUntil = currentTime
                 self.cleanupAfterCommunication(currentTime, [advertiser, scanner])

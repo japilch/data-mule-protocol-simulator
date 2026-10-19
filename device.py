@@ -52,7 +52,7 @@ class Device:
         self.reservedMemory = 0
 
         # pakiety z tokensAmount ponizej lub rownym tej wartosci moga zostac usuniete,
-        # jesli trzeba zrobic miejsce na nowo przychodzacy pakiet (musi byc zgodne z Simulation.low_priority_tokens)
+        # jesli trzeba zrobic miejsce na nowo przychodzacy pakiet
         self.lowPriorityTokensThreshold = 2
 
         # bufory okrezne z adresami ostatnio napotkanych urzadzen/grup, uzywane do wyznaczania,
