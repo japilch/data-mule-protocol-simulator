@@ -3,7 +3,7 @@ from simulation import Simulation
 from metrics import printEnergyConsumption, printDeliveryMetrics
 
 simulation = Simulation()
-simulation.addDevicesFromFile("data/devices/devices2.json", "data/messages/messages3.json")
+simulation.addDevicesFromFile("data/devices/devices_generated.json", "data/messages/messages_generated.json")
 
 stepDuration = 1000  # w milisekundach
 stepsCount = 200
@@ -22,4 +22,4 @@ for step in range(stepsCount):
         printEnergyConsumption(simulation, currentTime)
         printDeliveryMetrics(simulation, currentTime)
 
-simulation.printDevices()
+#simulation.printDevices()
