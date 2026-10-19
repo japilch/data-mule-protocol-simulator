@@ -267,6 +267,50 @@ class Simulation:
         return length / transmissionSpeed
 
 
+    #dolicza koszt energetyczny jednostronnej transmisji: sender placi sendingPowerConsumption,
+    #receiver placi receivingPowerConsumption, oba za durationMs (w milisekundach)
+    def chargeTransmissionEnergy(self, sender, receiver, durationMs):
+        durationSeconds = durationMs / 1000.0
+        sender.consumedPower += durationSeconds * sender.sendingPowerConsumption
+        receiver.consumedPower += durationSeconds * receiver.receivingPowerConsumption
+
+
+    #dodaje do consumedPower kazdego urzadzenia koszt skanowania, rozglaszania i wylaczonego radia za
+    #caly stepDuration (niezaleznie od tego, czy w tym czasie doszlo do aktywnego kontaktu - patrz rozmowa
+    #o "granicach tur": blad z tego tytulu jest znikomy, bo kontakt trwa zwykle ulamek sekundy, a krok caly step).
+    #Wywolywana raz na krok symulacji z application.py
+    def updateEnergyMetrics(self, stepDuration):
+        stepSeconds = stepDuration / 1000.0
+        for device in self.devices.values():
+            scanFraction = device.scanDuration / device.scanInterval
+
+            scanCost = scanFraction * stepSeconds * device.receivingPowerConsumption
+            advertisementCount = stepSeconds / (device.advertisingInterval / 1000.0)
+            advertisingCost = advertisementCount * device.singleAdvertisingConsumption
+            radioOffCost = (1.0 - scanFraction) * stepSeconds * device.radioOffPowerConsumption
+
+            device.consumedPower += scanCost + advertisingCost + radioOffCost
+
+
+    #zwraca {adres urzadzenia: consumedPower} dla wszystkich urzadzen - zuzycie energii skumulowane od t=0, w uAh
+    def getPowerConsumption(self):
+        return {address: device.consumedPower for address, device in self.devices.items()}
+
+
+    #przed kazda naprzemienna wymiana pakietow (transmitDirectPackets) obie strony ogłaszają sobie
+    #2-bajtowa liczbe pakietow, ktore zamierzaja wyslac w tej fazie - advertiser pierwszy, potem scanner
+    def announceTransferCount(self, advertiser, scanner, currentTime):
+        advertiserCountTime = self.calculateTransmissionTime(advertiser, scanner, 2)
+        self.chargeTransmissionEnergy(advertiser, scanner, advertiserCountTime)
+        currentTime += advertiserCountTime
+
+        scannerCountTime = self.calculateTransmissionTime(advertiser, scanner, 2)
+        self.chargeTransmissionEnergy(scanner, advertiser, scannerCountTime)
+        currentTime += scannerCountTime
+
+        return currentTime
+
+
     def transmitDirectPackets(self, sender, receiver, packetsAddressedToScanner, packetsAddressedToAdvertiser, currentTime, timeStart, removeFromSender=True):
         addressedToScannerPacketsCounter = 0
         addressedToAdvertiserPacketsCounter = 0
@@ -284,7 +328,9 @@ class Simulation:
             # advertisers turn (o ile ma jeszcze co wyslac - jesli nie, ture przejmuje scanner, i odwrotnie)
             if (i % 2 == 0 and advertiserHasPacketLeft) or not scannerHasPacketLeft:
                 packet = packetsAddressedToScanner[addressedToScannerPacketsCounter]
-                currentTime += self.calculateTransmissionTime(sender, receiver, packet.getTransmissionLength())
+                transmissionTime = self.calculateTransmissionTime(sender, receiver, packet.getTransmissionLength())
+                self.chargeTransmissionEnergy(sender, receiver, transmissionTime)  # sender wysyla do receiver
+                currentTime += transmissionTime
 
                 # funkcja ta: sprawdza, czy pakiet miesci sie w pamieci urzadzenia. Jesli tak, dodaje, jesli nie, probuje usunac pakiety ponizej limitu. Jesli nie przynosi to skutku, pakiet przepada. Po zakonczeniu aktualizuje zuzycie pamieci. Pakiet staje sie dostepny u odbiorcy od currentTime
                 receiver.addPacketIfMemoryAvailable(packet, currentTime)
@@ -299,7 +345,9 @@ class Simulation:
             # scanners turn
             else:
                 packet = packetsAddressedToAdvertiser[addressedToAdvertiserPacketsCounter]
-                currentTime += self.calculateTransmissionTime(sender, receiver, packet.getTransmissionLength())
+                transmissionTime = self.calculateTransmissionTime(sender, receiver, packet.getTransmissionLength())
+                self.chargeTransmissionEnergy(receiver, sender, transmissionTime)  # receiver wysyla do sender
+                currentTime += transmissionTime
                 sender.addPacketIfMemoryAvailable(packet, currentTime)
                 if removeFromSender:
                     receiver.removePacket(packet)
@@ -329,8 +377,14 @@ class Simulation:
             scanner = contactMoment[3]
 
             currentTime = timeContactStarted  # przechowuje czas biezacy w procesie przesylania
-            # 12 bajtów na inicjację
-            currentTime += self.calculateTransmissionTime(advertiser, scanner, 12) #6 bajtów na przedstawienie advertisera i 6 bajtów na przedstawienie scannera (address i groupAddress)
+            # pakiet inicjujacy: 6 bajtow (address+groupAddress) wysyla advertiser, potem 6 bajtow odpowiada scanner
+            advertiserInitTime = self.calculateTransmissionTime(advertiser, scanner, 6)
+            self.chargeTransmissionEnergy(advertiser, scanner, advertiserInitTime)
+            currentTime += advertiserInitTime
+
+            scannerInitTime = self.calculateTransmissionTime(advertiser, scanner, 6)
+            self.chargeTransmissionEnergy(scanner, advertiser, scannerInitTime)
+            currentTime += scannerInitTime
 
             # jesli ktores z urzadzen jest zajete inna komunikacja, pomijamy ten kontakt w calosci
             if not (advertiser.busyUntil < timeContactStarted and scanner.busyUntil < timeContactStarted):
@@ -344,6 +398,7 @@ class Simulation:
             packetsAddressedToScanner = advertiser.getPacketsAddressedTo(scanner.address, currentTime)
             packetsAddressedToAdvertiser = scanner.getPacketsAddressedTo(advertiser.address, currentTime)
 
+            currentTime = self.announceTransferCount(advertiser, scanner, currentTime)
             currentTime = self.transmitDirectPackets(advertiser, scanner, packetsAddressedToScanner,
                                                            packetsAddressedToAdvertiser, currentTime, timeStart)
             # jezeli opuscily zasieg, zakoncz cala transmisje
@@ -368,10 +423,14 @@ class Simulation:
             # teraz faza spraying
             # wymiana pakietow informujacych
             advertiserInfoPacketLengthInBytes = advertiser.getInfoPacketLength(currentTime) * 9 + 2  # zlicza informację o wszystkich pakietach advertisera, nie licząc tych, które ma dla siebie
-            currentTime += self.calculateTransmissionTime(advertiser, scanner,
-                                                     advertiserInfoPacketLengthInBytes)  # jest to info packet od advertisera do scannera
+            advertiserInfoTime = self.calculateTransmissionTime(advertiser, scanner, advertiserInfoPacketLengthInBytes)  # jest to info packet od advertisera do scannera
+            self.chargeTransmissionEnergy(advertiser, scanner, advertiserInfoTime)
+            currentTime += advertiserInfoTime
+
             scannerInfoPacketLengthInBytes = scanner.getInfoPacketLength(currentTime) * 9 + 2  # 2 bajty na nagłowek i po 9 na info o jednym pakiecie: 3 na senderAddress, 3 na rozmiar i 3 na id
-            currentTime += self.calculateTransmissionTime(advertiser, scanner, scannerInfoPacketLengthInBytes)
+            scannerInfoTime = self.calculateTransmissionTime(advertiser, scanner, scannerInfoPacketLengthInBytes)
+            self.chargeTransmissionEnergy(scanner, advertiser, scannerInfoTime)
+            currentTime += scannerInfoTime
 
             # wymiana pakietow z żądaniami wymaga wiedzy, które pakiety wezmie. Nie musi symulowac przekazania, bo symulator ma pelnie wiedzy
             advertiserRequest = scanner.prepareRequestForAnotherDevice(advertiser.getAvailableMemory(currentTime),
@@ -382,9 +441,14 @@ class Simulation:
             advertiserRequestLenInBytes = len(advertiserRequest) * 6 + 2
             scannerRequestLenInBytes = len(scannerRequest) * 6 + 2
 
-            currentTime += self.calculateTransmissionTime(advertiser, scanner,
-                                                     advertiserRequestLenInBytes)  # 2 bajty na nagłowek i po 9 na info o jednym pakiecie
-            currentTime += self.calculateTransmissionTime(advertiser, scanner, scannerRequestLenInBytes)
+            # wniosek nazywa pakiety nadchodzace do swojego autora, wiec jest wysylany przez niego: advertiser pierwszy
+            advertiserRequestTime = self.calculateTransmissionTime(advertiser, scanner, advertiserRequestLenInBytes)
+            self.chargeTransmissionEnergy(advertiser, scanner, advertiserRequestTime)
+            currentTime += advertiserRequestTime
+
+            scannerRequestTime = self.calculateTransmissionTime(advertiser, scanner, scannerRequestLenInBytes)
+            self.chargeTransmissionEnergy(scanner, advertiser, scannerRequestTime)
+            currentTime += scannerRequestTime
 
             # jezeli opuscily zasieg, zakoncz cala transmisje
             if self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart) == False:
@@ -450,8 +514,13 @@ class Simulation:
                 advertiser.lastMetGroups)) * 3 + 7  # 3 bytes per record, 7-byte header
             scannerOptimizingPacketSize = (len(scanner.lastMetDevices) + len(scanner.lastMetGroups)) * 3 + 7
 
-            currentTime += self.calculateTransmissionTime(advertiser, scanner, advertiserOptimizingPacketSize)
-            currentTime += self.calculateTransmissionTime(advertiser, scanner, scannerOptimizingPacketSize)
+            advertiserOptimizingTime = self.calculateTransmissionTime(advertiser, scanner, advertiserOptimizingPacketSize)
+            self.chargeTransmissionEnergy(advertiser, scanner, advertiserOptimizingTime)
+            currentTime += advertiserOptimizingTime
+
+            scannerOptimizingTime = self.calculateTransmissionTime(advertiser, scanner, scannerOptimizingPacketSize)
+            self.chargeTransmissionEnergy(scanner, advertiser, scannerOptimizingTime)
+            currentTime += scannerOptimizingTime
 
             # #wymiana pakietow informujacych
             # advertiserOneTokenRequest = advertiser.getOneTokenPacketLength()*9+2 #zlicza informację o pakietach advertisera z tokens = 1, nie licząc tych, które ma dla siebie
@@ -476,6 +545,7 @@ class Simulation:
                 advertiserOneTokenPackets = advertiser.getOneTokenPackets(currentTime, scanner)
                 scannerOneTokenPackets = scanner.getOneTokenPackets(currentTime, advertiser)
 
+                currentTime = self.announceTransferCount(advertiser, scanner, currentTime)
                 currentTime = self.transmitDirectPackets(advertiser, scanner, advertiserOneTokenPackets,
                                                                scannerOneTokenPackets, currentTime, timeStart)
 

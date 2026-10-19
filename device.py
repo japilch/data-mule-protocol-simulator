@@ -22,6 +22,7 @@ class Device:
                  edgePosition=0,
                  lastMetDevicesSize=250,
                  lastMetGroupsSize=500,
+                 singleAdvertisingConsumption=0.2,  # w mikroamperogodzinach, koszt jednego (punktowego) rozgloszenia
                  ):
         self.address = address
         self.groupAddress = groupAddress
@@ -40,7 +41,11 @@ class Device:
         self.transferSpeed = transferSpeed
         self.verticeNumber = verticeNumber
         self.edgePosition = edgePosition
+        self.singleAdvertisingConsumption = singleAdvertisingConsumption
         self.busyUntil = -1
+
+        # zuzycie energii skumulowane od t=0 symulacji, w mikroamperogodzinach
+        self.consumedPower = 0.0
 
         # miejsce zajete przez pakiety, ktore beda przeslane w trakcie trwajacej wymiany,
         # a ktorych symulator nie musi fizycznie trzymac w self.packets (patrz consumeMemory/freeMemory)
