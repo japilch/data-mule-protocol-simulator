@@ -351,7 +351,7 @@ class Simulation:
         return currentTime
 
 
-    def transmitDirectPackets(self, sender, receiver, packetsAddressedToScanner, packetsAddressedToAdvertiser, currentTime, timeStart, removeFromSender=True):
+    def transmitDirectPackets(self, sender, receiver, packetsAddressedToScanner, packetsAddressedToAdvertiser, currentTime, timeStart, isRemovingAllowed, removeFromSender=True):
         addressedToScannerPacketsCounter = 0
         addressedToAdvertiserPacketsCounter = 0
         i = 0
@@ -373,7 +373,7 @@ class Simulation:
                 currentTime += transmissionTime
 
                 # funkcja ta: sprawdza, czy pakiet miesci sie w pamieci urzadzenia. Jesli tak, dodaje, jesli nie, probuje usunac pakiety ponizej limitu. Jesli nie przynosi to skutku, pakiet przepada. Po zakonczeniu aktualizuje zuzycie pamieci. Pakiet staje sie dostepny u odbiorcy od currentTime
-                receiver.addPacketIfMemoryAvailable(packet, currentTime)
+                receiver.addPacketIfMemoryAvailable(packet, currentTime, isRemovingAllowed)
 
                 # funkcja ta usuwa pakiet i aktualizuje zajetosc pamieci (pomijane, gdy nadawca ma zostac swoja kopia, np. przy sprayowaniu)
                 if removeFromSender:
@@ -388,7 +388,7 @@ class Simulation:
                 transmissionTime = self.calculateTransmissionTime(sender, receiver, packet.getTransmissionLength())
                 self.chargeTransmissionEnergy(receiver, sender, transmissionTime)  # receiver wysyla do sender
                 currentTime += transmissionTime
-                sender.addPacketIfMemoryAvailable(packet, currentTime)
+                sender.addPacketIfMemoryAvailable(packet, currentTime, isRemovingAllowed)
                 if removeFromSender:
                     receiver.removePacket(packet)
 
@@ -440,7 +440,7 @@ class Simulation:
 
             currentTime = self.announceTransferCount(advertiser, scanner, currentTime)
             currentTime = self.transmitDirectPackets(advertiser, scanner, packetsAddressedToScanner,
-                                                           packetsAddressedToAdvertiser, currentTime, timeStart)
+                                                           packetsAddressedToAdvertiser, currentTime, timeStart, True)
             # jezeli opuscily zasieg, zakoncz cala transmisje
             if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
                 advertiser.busyUntil = currentTime
@@ -452,7 +452,7 @@ class Simulation:
             packetsAddressedToAdvertiser = scanner.getPacketsAddressedToGroup(advertiser.groupAddress, currentTime)
 
             currentTime = self.transmitDirectPackets(advertiser, scanner, packetsAddressedToScanner,
-                                                           packetsAddressedToAdvertiser, currentTime, timeStart)
+                                                           packetsAddressedToAdvertiser, currentTime, timeStart, True)
             # jezeli opuscily zasieg, zakoncz cala transmisje
             if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
                 advertiser.busyUntil = currentTime
@@ -518,7 +518,7 @@ class Simulation:
                 # removeFromSender=False, bo oryginaly (advertiserRequest/scannerRequest) juz zostaly zmniejszone
                 # do ceil(tokensAmount/2) i maja zostac u swojego wlasciciela - wysylamy tylko te skopiowane kopie
                 currentTime = self.transmitDirectPackets(advertiser, scanner, packetsAddressedToScanner,
-                                                               packetsAddressedToAdvertiser, currentTime, timeStart,
+                                                               packetsAddressedToAdvertiser, currentTime, timeStart, False,
                                                                removeFromSender=False)
 
                 # pakiety informujace o prznoszonych pakietach jeszcze nie moga byc zapomniane, bo beda wykorzystane w koljnym kroku
@@ -578,7 +578,7 @@ class Simulation:
 
                 currentTime = self.announceTransferCount(advertiser, scanner, currentTime)
                 currentTime = self.transmitDirectPackets(advertiser, scanner, advertiserOneTokenPackets,
-                                                               scannerOneTokenPackets, currentTime, timeStart)
+                                                               scannerOneTokenPackets, currentTime, timeStart, False)
 
                 # usuwanie tablic ostatnio widzianych
                 advertiser.freeMemory(scannerOptimizingPacketSize)
