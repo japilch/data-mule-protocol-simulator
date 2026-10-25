@@ -167,14 +167,20 @@ class Device:
 
 
     #probuje dodac pakiet do pamieci urzadzenia. Jesli nie miesci sie od razu, probuje zwolnic miejsce
-    #usuwajac pakiety o niskim priorytecie (tokensAmount <= lowPriorityTokensThreshold). Jesli mimo to
-    #nie ma miejsca, pakiet przepada. Pakiet staje sie dostepny (do dalszego przesylania) od currentTime
-    def addPacketIfMemoryAvailable(self, packet, currentTime, isRemovingAllowed):
+    #usuwajac pakiety o niskim priorytecie (tokensAmount <= lowPriorityTokensThreshold). Pakiety adresowane
+    #do urzadzenia protectedAddress lub do jego grupy protectedGroupAddress (czyli do urzadzenia, z ktorym
+    #wlasnie trwa komunikacja) nie sa usuwane w ten sposob, bo moga byc jeszcze potrzebne do przekazania
+    #wlasnie temu urzadzeniu w tej samej turze. Jesli mimo to nie ma miejsca, pakiet przepada. Pakiet staje
+    #sie dostepny (do dalszego przesylania) od currentTime
+    def addPacketIfMemoryAvailable(self, packet, currentTime, isRemovingAllowed, protectedAddress=None, protectedGroupAddress=None):
         packetLength = packet.getTransmissionLength()
 
         if packetLength > self.getAvailableMemory(currentTime) and isRemovingAllowed:
             removablePackets = sorted(
-                (p for p in self.packets if p.tokensAmount <= self.lowPriorityTokensThreshold),
+                (p for p in self.packets
+                 if p.tokensAmount <= self.lowPriorityTokensThreshold
+                 and not (p.isRecipientGroup and p.recipientAddress == protectedGroupAddress)
+                 and not (not p.isRecipientGroup and p.recipientAddress == protectedAddress)),
                 key=lambda p: p.tokensAmount
             )
             for removablePacket in removablePackets:

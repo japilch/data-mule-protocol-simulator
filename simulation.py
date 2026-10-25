@@ -372,8 +372,9 @@ class Simulation:
                 self.chargeTransmissionEnergy(sender, receiver, transmissionTime)  # sender wysyla do receiver
                 currentTime += transmissionTime
 
-                # funkcja ta: sprawdza, czy pakiet miesci sie w pamieci urzadzenia. Jesli tak, dodaje, jesli nie, probuje usunac pakiety ponizej limitu. Jesli nie przynosi to skutku, pakiet przepada. Po zakonczeniu aktualizuje zuzycie pamieci. Pakiet staje sie dostepny u odbiorcy od currentTime
-                receiver.addPacketIfMemoryAvailable(packet, currentTime, isRemovingAllowed)
+                # funkcja ta: sprawdza, czy pakiet miesci sie w pamieci urzadzenia. Jesli tak, dodaje, jesli nie, probuje usunac pakiety ponizej limitu (chroniac te adresowane do sender/sender.groupAddress - patrz addPacketIfMemoryAvailable). Jesli nie przynosi to skutku, pakiet przepada. Po zakonczeniu aktualizuje zuzycie pamieci. Pakiet staje sie dostepny u odbiorcy od currentTime
+                receiver.addPacketIfMemoryAvailable(packet, currentTime, isRemovingAllowed,
+                                                     protectedAddress=sender.address, protectedGroupAddress=sender.groupAddress)
 
                 # funkcja ta usuwa pakiet i aktualizuje zajetosc pamieci (pomijane, gdy nadawca ma zostac swoja kopia, np. przy sprayowaniu)
                 if removeFromSender:
@@ -388,7 +389,8 @@ class Simulation:
                 transmissionTime = self.calculateTransmissionTime(sender, receiver, packet.getTransmissionLength())
                 self.chargeTransmissionEnergy(receiver, sender, transmissionTime)  # receiver wysyla do sender
                 currentTime += transmissionTime
-                sender.addPacketIfMemoryAvailable(packet, currentTime, isRemovingAllowed)
+                sender.addPacketIfMemoryAvailable(packet, currentTime, isRemovingAllowed,
+                                                   protectedAddress=receiver.address, protectedGroupAddress=receiver.groupAddress)
                 if removeFromSender:
                     receiver.removePacket(packet)
 
