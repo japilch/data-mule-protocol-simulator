@@ -341,8 +341,9 @@ class Simulation:
         return totalTime / len(self._deliveredAt)
 
 
-    #przed kazda naprzemienna wymiana pakietow (transmitDirectPackets) obie strony ogłaszają sobie
-    #2-bajtowa liczbe pakietow, ktore zamierzaja wyslac w tej fazie - advertiser pierwszy, potem scanner
+    #uzywane tylko tam, gdzie transmisja nie jest poprzedzona wlasnym pakietem ofertowym/informacyjnym
+    #niosacym juz 2-bajtowe pole packets_amount (np. przed pakietami jednotokenowymi w fazie optymalizacji) -
+    #obie strony ogłaszają sobie wtedy 2-bajtowa liczbe pakietow, ktore zamierzaja wyslac - advertiser pierwszy, potem scanner
     def announceTransferCount(self, advertiser, scanner, currentTime):
         advertiserCountTime = self.calculateTransmissionTime(advertiser, scanner, 2)
         self.chargeTransmissionEnergy(advertiser, scanner, advertiserCountTime)
@@ -411,6 +412,126 @@ class Simulation:
         return currentTime
 
 
+    #jak transmitDirectPackets, ale dla pakietow grupowych w (nowym) etapie 3 - te sa zawsze rozsiewane,
+    #nawet do finalnego adresata: pakiet z tokensAmount > 1 NIE jest usuwany u nadawcy - nadawca zatrzymuje
+    #ceil(tokensAmount/2), a do odbiorcy leci kopia z floor(tokensAmount/2) (analogicznie do fazy sprayowania).
+    #Pakiet z tokensAmount == 1 nie da sie juz podzielic, wiec jest przekazywany w calosci i usuwany u nadawcy
+    def transmitDirectGroupPackets(self, sender, receiver, packetsAddressedToScanner, packetsAddressedToAdvertiser, currentTime, timeStart):
+        addressedToScannerPacketsCounter = 0
+        addressedToAdvertiserPacketsCounter = 0
+        i = 0
+        while addressedToScannerPacketsCounter < len(
+                packetsAddressedToScanner) or addressedToAdvertiserPacketsCounter < len(packetsAddressedToAdvertiser):
+
+            # nieoptymalne rozwiazanie uzyte aby kod byl bardziej przejrzysty
+            senderCopy = copy.deepcopy(sender)
+            receiverCopy = copy.deepcopy(receiver)
+
+            advertiserHasPacketLeft = addressedToScannerPacketsCounter < len(packetsAddressedToScanner)
+            scannerHasPacketLeft = addressedToAdvertiserPacketsCounter < len(packetsAddressedToAdvertiser)
+
+            # advertisers turn (o ile ma jeszcze co wyslac - jesli nie, ture przejmuje scanner, i odwrotnie)
+            if (i % 2 == 0 and advertiserHasPacketLeft) or not scannerHasPacketLeft:
+                packet = packetsAddressedToScanner[addressedToScannerPacketsCounter]
+                transmissionTime = self.calculateTransmissionTime(sender, receiver, packet.getTransmissionLength())
+                self.chargeTransmissionEnergy(sender, receiver, transmissionTime)  # sender wysyla do receiver
+                currentTime += transmissionTime
+
+                if packet.tokensAmount > 1:
+                    packetCopy = copy.deepcopy(packet)
+                    packetCopy.tokensAmount = math.floor(packet.tokensAmount / 2)
+                    packet.tokensAmount = math.ceil(packet.tokensAmount / 2)  # zostaje u nadawcy, nie usuwamy
+                    receiver.addPacketIfMemoryAvailable(packetCopy, currentTime, True,
+                                                         protectedAddress=sender.address, protectedGroupAddress=sender.groupAddress)
+                else:
+                    receiver.addPacketIfMemoryAvailable(packet, currentTime, True,
+                                                         protectedAddress=sender.address, protectedGroupAddress=sender.groupAddress)
+                    sender.removePacket(packet)
+
+                addressedToScannerPacketsCounter += 1
+
+
+            # scanners turn
+            else:
+                packet = packetsAddressedToAdvertiser[addressedToAdvertiserPacketsCounter]
+                transmissionTime = self.calculateTransmissionTime(sender, receiver, packet.getTransmissionLength())
+                self.chargeTransmissionEnergy(receiver, sender, transmissionTime)  # receiver wysyla do sender
+                currentTime += transmissionTime
+
+                if packet.tokensAmount > 1:
+                    packetCopy = copy.deepcopy(packet)
+                    packetCopy.tokensAmount = math.floor(packet.tokensAmount / 2)
+                    packet.tokensAmount = math.ceil(packet.tokensAmount / 2)  # zostaje u nadawcy (receiver), nie usuwamy
+                    sender.addPacketIfMemoryAvailable(packetCopy, currentTime, True,
+                                                       protectedAddress=receiver.address, protectedGroupAddress=receiver.groupAddress)
+                else:
+                    sender.addPacketIfMemoryAvailable(packet, currentTime, True,
+                                                       protectedAddress=receiver.address, protectedGroupAddress=receiver.groupAddress)
+                    receiver.removePacket(packet)
+
+                addressedToAdvertiserPacketsCounter += 1
+
+            # jezeli urzadzenia opuscily swoj zasieg, to wycofaj zmiany i zerwij petle
+            # (odejmuje timeStart, bo to jest moment, w ktorym stoja urzadzenia)
+            if not self.areDevicesInRangeAfterTime(sender, receiver, currentTime - timeStart):
+                sender = copy.deepcopy(senderCopy)
+                receiver = copy.deepcopy(receiverCopy)
+                break
+
+            i += 1
+        return currentTime
+
+
+    #etap 3 (oferta): advertiser i scanner naprzemian ogłaszają sobie liste wlasnych pakietow zaadresowanych
+    #do drugiej strony (getOfferedPackets decyduje, czy indywidualnie, czy grupowo), advertiser pierwszy.
+    #Kazda otrzymana oferta zajmuje pamiec odbiorcy od razu po przyjsciu - zostaje zwolniona pozniej, w
+    #buildDirectRequests, gdy posluzy do zbudowania zadania. Zwraca rowniez rozmiary obu ofert (w bajtach),
+    #potrzebne pozniej do ich zwolnienia
+    def exchangeDirectOffers(self, advertiser, scanner, currentTime, getOfferedPackets):
+        offerFromAdvertiser = getOfferedPackets(advertiser, scanner, currentTime)
+        offerFromAdvertiserSize = len(offerFromAdvertiser) * 9 + 2  # 2 bajty nagłówka + po 9 na pakiet (3 sender + 3 size + 3 id)
+        advertiserOfferTime = self.calculateTransmissionTime(advertiser, scanner, offerFromAdvertiserSize)
+        self.chargeTransmissionEnergy(advertiser, scanner, advertiserOfferTime)
+        currentTime += advertiserOfferTime
+        scanner.consumeMemory(offerFromAdvertiserSize)
+
+        offerFromScanner = getOfferedPackets(scanner, advertiser, currentTime)
+        offerFromScannerSize = len(offerFromScanner) * 9 + 2
+        scannerOfferTime = self.calculateTransmissionTime(advertiser, scanner, offerFromScannerSize)
+        self.chargeTransmissionEnergy(scanner, advertiser, scannerOfferTime)
+        currentTime += scannerOfferTime
+        advertiser.consumeMemory(offerFromScannerSize)
+
+        return currentTime, offerFromAdvertiser, offerFromAdvertiserSize, offerFromScanner, offerFromScannerSize
+
+
+    #etap 3 (zadanie): advertiser analizuje oferte scannera (offerFromScanner) i od razu potem zwalnia dla
+    #niej pamiec (nie jest juz potrzebna) - wynikiem jest advertiserRequest, ktory po wyslaniu zajmuje pamiec
+    #scannera do czasu wykorzystania w transmisji. Scanner analogicznie analizuje offerFromAdvertiser.
+    #prioritizeFewestTokens przekazywane jest do Device.selectPacketsToRequest (patrz tam)
+    def buildDirectRequests(self, advertiser, scanner, currentTime, offerFromAdvertiser, offerFromAdvertiserSize,
+                             offerFromScanner, offerFromScannerSize, prioritizeFewestTokens):
+        advertiserRequest = advertiser.selectPacketsToRequest(offerFromScanner, advertiser.getAvailableMemory(currentTime),
+                                                               prioritizeFewestTokens)
+        advertiser.freeMemory(offerFromScannerSize)
+        advertiserRequestSize = len(advertiserRequest) * 6 + 2
+        advertiserRequestTime = self.calculateTransmissionTime(advertiser, scanner, advertiserRequestSize)
+        self.chargeTransmissionEnergy(advertiser, scanner, advertiserRequestTime)
+        currentTime += advertiserRequestTime
+        scanner.consumeMemory(advertiserRequestSize)
+
+        scannerRequest = scanner.selectPacketsToRequest(offerFromAdvertiser, scanner.getAvailableMemory(currentTime),
+                                                         prioritizeFewestTokens)
+        scanner.freeMemory(offerFromAdvertiserSize)
+        scannerRequestSize = len(scannerRequest) * 6 + 2
+        scannerRequestTime = self.calculateTransmissionTime(advertiser, scanner, scannerRequestSize)
+        self.chargeTransmissionEnergy(scanner, advertiser, scannerRequestTime)
+        currentTime += scannerRequestTime
+        advertiser.consumeMemory(scannerRequestSize)
+
+        return currentTime, advertiserRequest, advertiserRequestSize, scannerRequest, scannerRequestSize
+
+
     # wykonuje cala komunikacje, ktora rozpoczyna sie w aktualnej turze, tj. pomiedzy timeStart, a timeEnd (przedzial ")" otwarty)
     def exchangeMessages(self, timeStart, timeStep):
         # na potrzeby tej metody najlepiej wbudowac w klase device metode getPacketWithMaxTokens, zwracającą token z największą liczbą pakietów i usuwającą go z packets w tym device
@@ -440,13 +561,37 @@ class Simulation:
             advertiser.recordMeeting(scanner)
             scanner.recordMeeting(advertiser)
 
-            # uporządkowane liczbą tokenów malejąco
-            packetsAddressedToScanner = advertiser.getPacketsAddressedTo(scanner.address, currentTime)
-            packetsAddressedToAdvertiser = scanner.getPacketsAddressedTo(advertiser.address, currentTime)
+            # ETAP 3a: bezposrednie dostarczanie indywidualne (oferta -> zadanie -> transmisja)
+            currentTime, offerFromAdvertiser, offerFromAdvertiserSize, offerFromScanner, offerFromScannerSize = \
+                self.exchangeDirectOffers(advertiser, scanner, currentTime,
+                                           lambda device, peer, time: device.getPacketsAddressedTo(peer.address, time))
+            # jezeli opuscily zasieg, zwalniamy to, co zostalo zarezerwowane powyzej, i zakanczamy transmisje
+            if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
+                scanner.freeMemory(offerFromAdvertiserSize)
+                advertiser.freeMemory(offerFromScannerSize)
+                advertiser.busyUntil = currentTime
+                scanner.busyUntil = currentTime
+                self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
+                continue
 
-            currentTime = self.announceTransferCount(advertiser, scanner, currentTime)
-            currentTime = self.transmitDirectPackets(advertiser, scanner, packetsAddressedToScanner,
-                                                           packetsAddressedToAdvertiser, currentTime, timeStart, True)
+            currentTime, advertiserRequest, advertiserRequestSize, scannerRequest, scannerRequestSize = \
+                self.buildDirectRequests(advertiser, scanner, currentTime, offerFromAdvertiser, offerFromAdvertiserSize,
+                                          offerFromScanner, offerFromScannerSize, prioritizeFewestTokens=False)
+            if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
+                scanner.freeMemory(advertiserRequestSize)
+                advertiser.freeMemory(scannerRequestSize)
+                advertiser.busyUntil = currentTime
+                scanner.busyUntil = currentTime
+                self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
+                continue
+
+            # zadanie (advertiserRequest/scannerRequest) juz okresla dokladna liczbe i tozsamosc pakietow do wyslania,
+            # wiec dodatkowe ogloszenie liczby pakietow jest zbedne
+            currentTime = self.transmitDirectPackets(advertiser, scanner, scannerRequest, advertiserRequest,
+                                                      currentTime, timeStart, True)
+            # zadania zostaly wykorzystane (lub transmisja przerwana zasiegiem) - zwalniamy ich pamiec niezaleznie od wyniku
+            scanner.freeMemory(advertiserRequestSize)
+            advertiser.freeMemory(scannerRequestSize)
             # jezeli opuscily zasieg, zakoncz cala transmisje
             if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
                 advertiser.busyUntil = currentTime
@@ -454,11 +599,35 @@ class Simulation:
                 self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
                 continue
 
-            packetsAddressedToScanner = advertiser.getPacketsAddressedToGroup(scanner.groupAddress, currentTime)
-            packetsAddressedToAdvertiser = scanner.getPacketsAddressedToGroup(advertiser.groupAddress, currentTime)
+            # ETAP 3b: bezposrednie dostarczanie grupowe (oferta -> zadanie -> transmisja), rozsiewane
+            # (nawet do finalnego adresata, patrz transmitDirectGroupPackets), od najmniejszej liczby tokenow
+            currentTime, groupOfferFromAdvertiser, groupOfferFromAdvertiserSize, groupOfferFromScanner, groupOfferFromScannerSize = \
+                self.exchangeDirectOffers(advertiser, scanner, currentTime,
+                                           lambda device, peer, time: device.getPacketsAddressedToGroup(peer.groupAddress, time))
+            if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
+                scanner.freeMemory(groupOfferFromAdvertiserSize)
+                advertiser.freeMemory(groupOfferFromScannerSize)
+                advertiser.busyUntil = currentTime
+                scanner.busyUntil = currentTime
+                self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
+                continue
 
-            currentTime = self.transmitDirectPackets(advertiser, scanner, packetsAddressedToScanner,
-                                                           packetsAddressedToAdvertiser, currentTime, timeStart, True)
+            currentTime, advertiserGroupRequest, advertiserGroupRequestSize, scannerGroupRequest, scannerGroupRequestSize = \
+                self.buildDirectRequests(advertiser, scanner, currentTime, groupOfferFromAdvertiser, groupOfferFromAdvertiserSize,
+                                          groupOfferFromScanner, groupOfferFromScannerSize, prioritizeFewestTokens=True)
+            if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
+                scanner.freeMemory(advertiserGroupRequestSize)
+                advertiser.freeMemory(scannerGroupRequestSize)
+                advertiser.busyUntil = currentTime
+                scanner.busyUntil = currentTime
+                self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
+                continue
+
+            # jak wyzej - zadanie grupowe juz okresla dokladna liczbe pakietow, ogloszenie jest zbedne
+            currentTime = self.transmitDirectGroupPackets(advertiser, scanner, scannerGroupRequest, advertiserGroupRequest,
+                                                           currentTime, timeStart)
+            scanner.freeMemory(advertiserGroupRequestSize)
+            advertiser.freeMemory(scannerGroupRequestSize)
             # jezeli opuscily zasieg, zakoncz cala transmisje
             if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
                 advertiser.busyUntil = currentTime
@@ -468,12 +637,12 @@ class Simulation:
 
             # teraz faza spraying
             # wymiana pakietow informujacych
-            advertiserInfoPacketLengthInBytes = advertiser.getInfoPacketLength(currentTime) * 9 + 2  # zlicza informację o wszystkich pakietach advertisera, nie licząc tych, które ma dla siebie
+            advertiserInfoPacketLengthInBytes = advertiser.getInfoPacketLength(currentTime, scanner) * 9 + 2  # zlicza informację o wszystkich pakietach advertisera, nie licząc tych, które ma dla siebie albo ktore adresuje bezposrednio do scannera (te obsluzyl juz etap 3)
             advertiserInfoTime = self.calculateTransmissionTime(advertiser, scanner, advertiserInfoPacketLengthInBytes)  # jest to info packet od advertisera do scannera
             self.chargeTransmissionEnergy(advertiser, scanner, advertiserInfoTime)
             currentTime += advertiserInfoTime
 
-            scannerInfoPacketLengthInBytes = scanner.getInfoPacketLength(currentTime) * 9 + 2  # 2 bajty na nagłowek i po 9 na info o jednym pakiecie: 3 na senderAddress, 3 na rozmiar i 3 na id
+            scannerInfoPacketLengthInBytes = scanner.getInfoPacketLength(currentTime, advertiser) * 9 + 2  # 2 bajty na nagłowek i po 9 na info o jednym pakiecie: 3 na senderAddress, 3 na rozmiar i 3 na id
             scannerInfoTime = self.calculateTransmissionTime(advertiser, scanner, scannerInfoPacketLengthInBytes)
             self.chargeTransmissionEnergy(scanner, advertiser, scannerInfoTime)
             currentTime += scannerInfoTime

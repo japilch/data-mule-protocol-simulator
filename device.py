@@ -1,6 +1,17 @@
 import math
 
 
+#sprawdza, czy packet jest zaadresowany bezposrednio do device - indywidualnie (packet.recipientAddress
+#== device.address) albo do jego grupy (packet.recipientAddress == device.groupAddress). Pakiety zaadresowane
+#bezposrednio do kogos moga byc obslugiwane wylacznie w etapie 3 (bezposrednie dostarczanie) - kolejne etapy
+#(sprayowanie, optymalizacja) nigdy nie powinny ich dotykac, nawet jesli etap 3 nie zdolal ich dostarczyc
+#(np. z powodu pamieci albo rejestru odebranych)
+def isAddressedDirectlyTo(packet, device):
+    if packet.isRecipientGroup:
+        return packet.recipientAddress == device.groupAddress
+    return packet.recipientAddress == device.address
+
+
 class Device:
     def __init__(self,
                  address,
@@ -221,15 +232,14 @@ class Device:
 
 
     #liczba wlasnych pakietow, ktore warto dalej rozglaszac innym urzadzeniom, czyli tych juz dostepnych
-    #(availableFrom <= currentTime) i pominiecie tych, ktore sa juz u swojego finalnego odbiorcy
-    def getInfoPacketLength(self, currentTime):
+    #(availableFrom <= currentTime), z pominieciem tych zaadresowanych bezposrednio do self albo do
+    #otherDevice (patrz isAddressedDirectlyTo) - takie pakiety obsluguje wylacznie etap 3
+    def getInfoPacketLength(self, currentTime, otherDevice):
         count = 0
         for packet in self.packets:
             if packet.availableFrom > currentTime:
                 continue
-            if not packet.isRecipientGroup and packet.recipientAddress == self.address:
-                continue
-            if packet.isRecipientGroup and packet.recipientAddress == self.groupAddress:
+            if isAddressedDirectlyTo(packet, self) or isAddressedDirectlyTo(packet, otherDevice):
                 continue
             count += 1
         return count
@@ -237,16 +247,40 @@ class Device:
 
     #wybiera z wlasnych pakietow te, ktore zostana zaoferowane otherDevice w fazie sprayowania:
     #zaczynajac od pakietu z najwieksza liczba tokenow, dopoki miesza sie w podanym limicie pamieci (availableMemory
-    #otherDevice). Pakiety juz u finalnego odbiorcy, pakiety ktore otherDevice juz posiada (para senderAddress+ID)
+    #otherDevice). Pakiety zaadresowane bezposrednio do self albo do otherDevice (patrz isAddressedDirectlyTo -
+    #takie pakiety obsluguje wylacznie etap 3), pakiety ktore otherDevice juz posiada (para senderAddress+ID)
     #oraz pakiety z jednym tokenem (obslugiwane osobno, patrz getOneTokenPackets) sa pomijane
     def prepareRequestForAnotherDevice(self, availableMemory, currentTime, otherDevice):
         candidates = [packet for packet in self.packets
                       if packet.availableFrom <= currentTime
                       and packet.tokensAmount > 1
-                      and not (not packet.isRecipientGroup and packet.recipientAddress == self.address)
-                      and not (packet.isRecipientGroup and packet.recipientAddress == self.groupAddress)
+                      and not isAddressedDirectlyTo(packet, self)
+                      and not isAddressedDirectlyTo(packet, otherDevice)
                       and not otherDevice.hasPacket(packet.senderAddress, packet.ID)]
         candidates.sort(key=lambda packet: packet.tokensAmount, reverse=True)
+
+        selectedPackets = []
+        usedMemory = 0
+        for packet in candidates:
+            packetLength = packet.getTransmissionLength()
+            if usedMemory + packetLength <= availableMemory:
+                selectedPackets.append(packet)
+                usedMemory += packetLength
+
+        return selectedPackets
+
+
+    #uzywane w (nowym) etapie 3 (bezposrednie dostarczanie oparte na ofercie/zadaniu): analizuje oferte
+    #otherDevice (liste jego pakietow zaadresowanych do self) i wybiera z niej te, o ktore self zazada.
+    #Pomija pakiety, ktore self juz posiada, oraz te, dla ktorych self ma wpis w rejestrze odebranych
+    #(hasReceived) - taki pakiet zostal juz kiedys odebrany i skonsumowany, nie ma sensu prosic o niego
+    #ponownie. Z pozostalych wybiera zachlannie - domyslnie od najwiekszej liczby tokenow, a gdy
+    #prioritizeFewestTokens=True, od najmniejszej - dopoki miesci sie w podanym limicie pamieci
+    def selectPacketsToRequest(self, offeredPackets, availableMemory, prioritizeFewestTokens=False):
+        candidates = [packet for packet in offeredPackets
+                      if not self.hasPacket(packet.senderAddress, packet.ID)
+                      and not self.hasReceived(packet.senderAddress, packet.ID)]
+        candidates.sort(key=lambda packet: packet.tokensAmount, reverse=not prioritizeFewestTokens)
 
         selectedPackets = []
         usedMemory = 0
@@ -285,7 +319,9 @@ class Device:
     #wybiera wlasne pakiety z jednym tokenem (nie da sie ich juz podzielic przez sprayowanie), dla ktorych
     #otherDevice spotykalo ich odbiorce (adres lub grupe) czesciej niz my - taki pakiet oddajemy mu,
     #bo ma wieksza szanse dostarczyc go dalej. Najpierw pakiety wygrane dzieki lastMetDevices, potem te
-    #wygrane dzieki lastMetGroups. Pakiety, ktore otherDevice juz posiada (para senderAddress+ID), sa pomijane
+    #wygrane dzieki lastMetGroups. Pakiety, ktore otherDevice juz posiada (para senderAddress+ID), oraz
+    #pakiety zaadresowane bezposrednio do self albo do otherDevice (patrz isAddressedDirectlyTo - takie
+    #pakiety obsluguje wylacznie etap 3) sa pomijane
     def getOneTokenPackets(self, currentTime, otherDevice):
         deviceBasedPackets = []
         groupBasedPackets = []
@@ -297,16 +333,15 @@ class Device:
             if otherDevice.hasPacket(packet.senderAddress, packet.ID):
                 continue
 
+            if isAddressedDirectlyTo(packet, self) or isAddressedDirectlyTo(packet, otherDevice):
+                continue
+
             if packet.isRecipientGroup:
-                if packet.recipientAddress == self.groupAddress:
-                    continue  # juz u siebie
                 ownRatio = self.lastMetGroups.count(packet.recipientAddress) / self.lastMetGroupsSize
                 otherRatio = otherDevice.lastMetGroups.count(packet.recipientAddress) / otherDevice.lastMetGroupsSize
                 if otherRatio > ownRatio:
                     groupBasedPackets.append(packet)
             else:
-                if packet.recipientAddress == self.address:
-                    continue  # juz u siebie
                 ownRatio = self.lastMetDevices.count(packet.recipientAddress) / self.lastMetDevicesSize
                 otherRatio = otherDevice.lastMetDevices.count(packet.recipientAddress) / otherDevice.lastMetDevicesSize
                 if otherRatio > ownRatio:
