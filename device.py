@@ -231,18 +231,33 @@ class Device:
         return any(packet.senderAddress == senderAddress and packet.ID == ID for packet in self.packets)
 
 
-    #liczba wlasnych pakietow, ktore warto dalej rozglaszac innym urzadzeniom, czyli tych juz dostepnych
-    #(availableFrom <= currentTime), z pominieciem tych zaadresowanych bezposrednio do self albo do
-    #otherDevice (patrz isAddressedDirectlyTo) - takie pakiety obsluguje wylacznie etap 3
-    def getInfoPacketLength(self, currentTime, otherDevice):
+    #liczy wlasne pakiety, ktore kwalifikuja sie do zaanonsowania pakietem informujacym, czyli juz
+    #dostepne (availableFrom <= currentTime), spelniajace tokensPredicate i z pominieciem tych
+    #zaadresowanych bezposrednio do self albo do otherDevice (patrz isAddressedDirectlyTo) - takie
+    #pakiety obsluguje wylacznie etap 3
+    def _countAnnounceablePackets(self, currentTime, otherDevice, tokensPredicate):
         count = 0
         for packet in self.packets:
             if packet.availableFrom > currentTime:
                 continue
             if isAddressedDirectlyTo(packet, self) or isAddressedDirectlyTo(packet, otherDevice):
                 continue
+            if not tokensPredicate(packet.tokensAmount):
+                continue
             count += 1
         return count
+
+
+    #liczba wlasnych pakietow z tokensAmount > 1, ktore warto dalej rozglaszac innym urzadzeniom w fazie
+    #sprayowania (patrz prepareRequestForAnotherDevice, ktore oferuje wylacznie takie pakiety)
+    def getInfoPacketLength(self, currentTime, otherDevice):
+        return self._countAnnounceablePackets(currentTime, otherDevice, lambda tokens: tokens > 1)
+
+
+    #jak getInfoPacketLength, ale dla pakietow z tokensAmount == 1 - uzywane do osobnego pakietu
+    #informujacego w fazie optymalizacji (patrz getOneTokenPackets)
+    def getOneTokenInfoPacketLength(self, currentTime, otherDevice):
+        return self._countAnnounceablePackets(currentTime, otherDevice, lambda tokens: tokens == 1)
 
 
     #wybiera z wlasnych pakietow te, ktore zostana zaoferowane otherDevice w fazie sprayowania:

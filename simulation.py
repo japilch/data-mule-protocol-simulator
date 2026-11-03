@@ -111,7 +111,12 @@ class Simulation:
     #Sprzata po komunikacji na urzadzeniach z devices (pakiety z availableFrom > currentTime traktuje jak
     #nieistniejace). Dla kazdego z nich usuwa:
     #1. duplikaty, czyli pakiety o tym samym senderAddress i ID - zostaje ten z najwieksza liczba tokenow
-    #   (przy remisie pierwszy na liscie)
+    #   (przy remisie pierwszy na liscie). Etap 3 i sprayowanie (etap 4) strukturalnie nie moga juz
+    #   wyprodukowac duplikatu (patrz hasPacket/hasReceived w selectPacketsToRequest/prepareRequestForAnotherDevice),
+    #   ale faza optymalizacji (getOneTokenPackets) decyduje jednostronnie, bez zadania - w rzadkim, akceptowanym
+    #   przypadku moze to doprowadzic do podwojnego dostarczenia tego samego pakietu jednotokenowego.
+    #   To sprzatanie jest jedyna siatka bezpieczenstwa przed takim duplikatem i nie ma sensu ja usuwac,
+    #   bo dziala w pamieci symulatora (zero kosztu energetycznego/czasowego)
     #2. pakiety zaadresowane indywidualnie, ktorych odbior potwierdza ktorykolwiek pakiet na urzadzeniu
     #   (patrz acknowledgePacket: acknowledgements to lista ID, a nadawca potwierdzanej wiadomosci to
     #   recipientAddress pakietu-nosnika). Potwierdzenia zbieramy przed usuwaniem czegokolwiek, wiec licza sie
@@ -637,7 +642,7 @@ class Simulation:
 
             # teraz faza spraying
             # wymiana pakietow informujacych
-            advertiserInfoPacketLengthInBytes = advertiser.getInfoPacketLength(currentTime, scanner) * 9 + 2  # zlicza informację o wszystkich pakietach advertisera, nie licząc tych, które ma dla siebie albo ktore adresuje bezposrednio do scannera (te obsluzyl juz etap 3)
+            advertiserInfoPacketLengthInBytes = advertiser.getInfoPacketLength(currentTime, scanner) * 9 + 2  # zlicza tylko pakiety z tokensAmount > 1 przenoszone przez advertisera, nie licząc tych, które ma dla siebie albo ktore adresuje bezposrednio do scannera (te obsluzyl juz etap 3); pakiety z jednym tokenem maja wlasny, osobny pakiet informujacy w fazie optymalizacji
             advertiserInfoTime = self.calculateTransmissionTime(advertiser, scanner, advertiserInfoPacketLengthInBytes)  # jest to info packet od advertisera do scannera
             self.chargeTransmissionEnergy(advertiser, scanner, advertiserInfoTime)
             currentTime += advertiserInfoTime
@@ -745,15 +750,44 @@ class Simulation:
                 advertiser.consumeMemory(scannerOptimizingPacketSize)
                 scanner.consumeMemory(advertiserOptimizingPacketSize)
 
-                #tu są szykowane pakiety, dla których scanner ma wyższy stosunek (liczba wystąpień adresu w lastMetDevices)/(rozmiar lastMetDevices),
-                # a po nich (w jednej list) następują pakiety, dla których ma wyższy (liczba wystąpień adresu w lastMetGroups)/(rozmiar lastMetGroups)
-                # (pakiety, ktore druga strona juz posiada, sa pomijane wewnatrz getOneTokenPackets)
-                advertiserOneTokenPackets = advertiser.getOneTokenPackets(currentTime, scanner)
-                scannerOneTokenPackets = scanner.getOneTokenPackets(currentTime, advertiser)
+                # osobny pakiet informujacy, analogiczny do tego z fazy sprayowania (patrz advertiserInfoPacketLengthInBytes
+                # powyzej), ale ogloszajacy wylacznie pakiety z tokensAmount == 1 (patrz getOneTokenInfoPacketLength)
+                advertiserOneTokenInfoPacketLengthInBytes = advertiser.getOneTokenInfoPacketLength(currentTime, scanner) * 9 + 2
+                advertiserOneTokenInfoTime = self.calculateTransmissionTime(advertiser, scanner, advertiserOneTokenInfoPacketLengthInBytes)
+                self.chargeTransmissionEnergy(advertiser, scanner, advertiserOneTokenInfoTime)
+                currentTime += advertiserOneTokenInfoTime
 
-                currentTime = self.announceTransferCount(advertiser, scanner, currentTime)
-                currentTime = self.transmitDirectPackets(advertiser, scanner, advertiserOneTokenPackets,
-                                                               scannerOneTokenPackets, currentTime, timeStart, False)
+                scannerOneTokenInfoPacketLengthInBytes = scanner.getOneTokenInfoPacketLength(currentTime, advertiser) * 9 + 2
+                scannerOneTokenInfoTime = self.calculateTransmissionTime(advertiser, scanner, scannerOneTokenInfoPacketLengthInBytes)
+                self.chargeTransmissionEnergy(scanner, advertiser, scannerOneTokenInfoTime)
+                currentTime += scannerOneTokenInfoTime
+
+                # jezeli opuscily zasieg w trakcie wymiany tego pakietu, przerywamy i zwalniamy to, co juz zarezerwowane
+                if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
+                    advertiser.freeMemory(scannerOptimizingPacketSize)
+                    scanner.freeMemory(advertiserOptimizingPacketSize)
+                    advertiser.busyUntil = currentTime
+                    scanner.busyUntil = currentTime
+                    self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
+                    continue
+
+                if advertiser.getAvailableMemory(currentTime) >= scannerOneTokenInfoPacketLengthInBytes and scanner.getAvailableMemory(currentTime) >= advertiserOneTokenInfoPacketLengthInBytes:
+                    advertiser.consumeMemory(scannerOneTokenInfoPacketLengthInBytes)
+                    scanner.consumeMemory(advertiserOneTokenInfoPacketLengthInBytes)
+
+                    #tu są szykowane pakiety, dla których scanner ma wyższy stosunek (liczba wystąpień adresu w lastMetDevices)/(rozmiar lastMetDevices),
+                    # a po nich (w jednej list) następują pakiety, dla których ma wyższy (liczba wystąpień adresu w lastMetGroups)/(rozmiar lastMetGroups)
+                    # (pakiety, ktore druga strona juz posiada, sa pomijane wewnatrz getOneTokenPackets) - decyzja pozostaje
+                    # jednostronna, pakiet informujacy powyzej jedynie uczciwie wlicza jej koszt transmisji
+                    advertiserOneTokenPackets = advertiser.getOneTokenPackets(currentTime, scanner)
+                    scannerOneTokenPackets = scanner.getOneTokenPackets(currentTime, advertiser)
+
+                    currentTime = self.announceTransferCount(advertiser, scanner, currentTime)
+                    currentTime = self.transmitDirectPackets(advertiser, scanner, advertiserOneTokenPackets,
+                                                                   scannerOneTokenPackets, currentTime, timeStart, False)
+
+                    advertiser.freeMemory(scannerOneTokenInfoPacketLengthInBytes)
+                    scanner.freeMemory(advertiserOneTokenInfoPacketLengthInBytes)
 
                 # usuwanie tablic ostatnio widzianych
                 advertiser.freeMemory(scannerOptimizingPacketSize)
