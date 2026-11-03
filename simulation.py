@@ -153,9 +153,10 @@ class Simulation:
 
     #Kazde urzadzenie odbiera do packetsPerDevice pakietow dostarczonych do siebie (indywidualnych i grupowych,
     #ze wspolnej puli), zaczynajac od tych z najmniejsza liczba tokenow. Odebrany pakiet indywidualny jest
-    #potwierdzany, a potem (tak jak pakiet grupowy) usuwany. Czyste nosniki potwierdzen licza sie do limitu,
-    #ale nie sa potwierdzane, zeby nie tworzyc niekonczacej sie historii potwierdzen. Pakiety wyslane przez samo
-    #urzadzenie (np. do jego wlasnej grupy) nie sa przez nie odbierane. packetsPerDevice=None oznacza brak limitu
+    #potwierdzany, a potem (tak jak pakiet grupowy) usuwany i odnotowywany w rejestrze odebranych urzadzenia
+    #(patrz Device.recordReceived), zeby nie wnioskowac o niego ponownie. Czyste nosniki potwierdzen licza sie
+    #do limitu, ale nie sa potwierdzane, zeby nie tworzyc niekonczacej sie historii potwierdzen. Pakiety wyslane
+    #przez samo urzadzenie (np. do jego wlasnej grupy) nie sa przez nie odbierane. packetsPerDevice=None oznacza brak limitu
     def receiveAndAcknowledge(self, currentTime, packetsPerDevice):
         for device in self.devices.values():
             deliveredPackets = [packet for packet in device.packets
@@ -169,6 +170,7 @@ class Simulation:
                 if not packet.isRecipientGroup and not packet.isAcknowledgementCarrier():
                     self.acknowledgePacket(device, packet.senderAddress, packet.ID, currentTime)
                 device.removePacket(packet)
+                device.recordReceived(packet.senderAddress, packet.ID)
 
 
     #jak receiveAndAcknowledge, ale bez limitu - kazde urzadzenie odbiera wszystkie dostarczone do siebie lub swojej grupy pakiety
@@ -177,14 +179,16 @@ class Simulation:
 
 
     #dopisuje potwierdzenie (ID odebranego pakietu) do pierwszego pakietu, ktory device wyslalo do senderAddress
-    #(nadawca zawsze nadaje pakietom initialMessageTokens) i ktory pomiesci jeszcze 3 bajty potwierdzenia;
-    #jesli takiego nie ma, tworzy nowy pakiet bez tresci (length=0), sluzacy wylacznie do przeniesienia potwierdzenia
+    #i ktory pomiesci jeszcze 3 bajty potwierdzenia. Doklejenie jest mozliwe tylko do pakietu, ktory nie byl
+    #jeszcze rozsiany (tokensAmount == initialMessageTokens) - jesli takiego nie ma, tworzy nowy pakiet bez
+    #treści (length=0), sluzacy wylacznie do przeniesienia potwierdzenia (taki nosnik ma od razu pelna liczbe tokenow)
     def acknowledgePacket(self, device, senderAddress, deliveredPacketID, currentTime):
         for packet in device.packets:
             if (not packet.isRecipientGroup
                     and packet.recipientAddress == senderAddress
                     and packet.senderAddress == device.address
                     and packet.availableFrom <= currentTime
+                    and packet.tokensAmount == self.initialMessageTokens
                     and packet.getTransmissionLength() + 3 <= self.packetLengthLimit):
                 packet.acknowledgements.append(deliveredPacketID)
                 return

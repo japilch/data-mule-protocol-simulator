@@ -22,6 +22,7 @@ class Device:
                  edgePosition=0,
                  lastMetDevicesSize=250,
                  lastMetGroupsSize=500,
+                 receivedRegisterSize=250,
                  singleAdvertisingConsumption=0.2,  # w mikroamperogodzinach, koszt jednego (punktowego) rozgloszenia
                  ):
         self.address = address
@@ -63,6 +64,13 @@ class Device:
         self.lastMetGroups = [None] * lastMetGroupsSize
         self.lastMetDevicesWriteIndex = 0
         self.lastMetGroupsWriteIndex = 0
+
+        # bufor okrezny (senderAddress, ID) pakietow, ktore to urzadzenie juz odebralo jako finalny adresat
+        # (patrz Simulation.receiveAndAcknowledge) - uzywany do tego, by nie wnioskowac ponownie o pakiet,
+        # ktorego dane urzadzenie juz nie posiada, ale ktory juz raz odebrało i skonsumowało
+        self.receivedRegisterSize = receivedRegisterSize
+        self.receivedRegister = [None] * receivedRegisterSize
+        self.receivedRegisterWriteIndex = 0
 
         # ID przydzielane nowym pakietom tworzonym przez to urzadzenie w trakcie symulacji (np. nosnikom
         # potwierdzen) - para (self.address, ID) musi pozostac unikalna, wiec addDevicesFromFile ustawia to
@@ -259,6 +267,19 @@ class Device:
 
         self.lastMetGroups[self.lastMetGroupsWriteIndex] = otherDevice.groupAddress
         self.lastMetGroupsWriteIndex = (self.lastMetGroupsWriteIndex + 1) % self.lastMetGroupsSize
+
+
+    #odnotowuje w rejestrze odebranych, ze to urzadzenie odebralo pakiet (senderAddress, ID) jako jego
+    #finalny adresat, nadpisujac najstarszy wpis, gdy bufor jest juz pelny
+    def recordReceived(self, senderAddress, ID):
+        self.receivedRegister[self.receivedRegisterWriteIndex] = (senderAddress, ID)
+        self.receivedRegisterWriteIndex = (self.receivedRegisterWriteIndex + 1) % self.receivedRegisterSize
+
+
+    #sprawdza, czy para (senderAddress, ID) jest w rejestrze odebranych, czyli czy to urzadzenie juz
+    #kiedys odebralo ten pakiet jako jego finalny adresat (nawet jesli juz go fizycznie nie posiada)
+    def hasReceived(self, senderAddress, ID):
+        return (senderAddress, ID) in self.receivedRegister
 
 
     #wybiera wlasne pakiety z jednym tokenem (nie da sie ich juz podzielic przez sprayowanie), dla ktorych
