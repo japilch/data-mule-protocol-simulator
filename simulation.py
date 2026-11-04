@@ -92,6 +92,9 @@ class Simulation:
             if deviceData['address'] not in groupedMessages:
                 groupedMessages[deviceData['address']] = []
 
+            ownMessages = groupedMessages[deviceData['address']]
+            ownMessages.sort(key=lambda packet: packet.availableFrom)
+
             device = Device(
                 address = deviceData['address'],
                 groupAddress = deviceData['groupAddress'],
@@ -107,7 +110,7 @@ class Simulation:
                 advertisingInterval = deviceData['advertisingInterval'],
                 transferSpeed = deviceData['transferSpeed'],
                 routePoints = routeJson['route'],
-                packets = groupedMessages[deviceData['address']],
+                packets = [],
                 verticeNumber=0,
                 edgePosition=0,
                 lowPriorityTokensThreshold=self.lowPriorityTokensThreshold,
@@ -116,17 +119,20 @@ class Simulation:
                 receivedRegisterSize=self.receivedRegisterSize,
             )
 
-            device.sortPacketsByAvailabilityTime()
             ID = 1
-            for packet in device.packets:
+            for packet in ownMessages:
                 packet.ID = ID
                 ID += 1
             device.nextPacketID = ID  # pierwsze wolne ID dla pakietow tworzonych pozniej przez to urzadzenie
 
             # rejestrujemy "pierwsze wersje" wiadomosci indywidualnych na potrzeby metryk dostarczania
-            for packet in device.packets:
+            for packet in ownMessages:
                 if not packet.isRecipientGroup:
                     self._messageAvailableFrom[(packet.senderAddress, packet.ID)] = packet.availableFrom
+
+            # wlasne wiadomosci urzadzenia nie trafiaja od razu do packets (to omijaloby limit pamieci -
+            # patrz admitScheduledMessages) - czekaja w scheduledPackets do swojego availableFrom
+            device.scheduledPackets = ownMessages
 
             self.devices[device.address] = device
 
@@ -135,6 +141,18 @@ class Simulation:
     def moveAll(self, timeStep):
         for device in self.devices.values():
             device.move(timeStep)
+
+
+    #dla kazdego urzadzenia przenosi z scheduledPackets do packets te jego wlasne wiadomosci, ktore wlasnie
+    #staly sie dostepne (patrz Device.admitScheduledMessages). To jest "siec bezpieczenstwa" wywolywana raz
+    #na krok symulacji (najlepiej przed exchangeMessages) - dla urzadzen, ktore w tym kroku nie mialy
+    #zadnego kontaktu, nic innego nie zdazylo w miedzyczasie zajac ich pamieci, wiec sprawdzenie "z
+    #opoznieniem" nie jest niesprawiedliwe. Urzadzenia, ktore MAJA kontakt w tym kroku, dostaja wlasna,
+    #dokladniejsza proba sprawdzenia w exchangeMessages (patrz tam) - dokladnie w chwili kontaktu, zanim
+    #ten kontakt zacznie zajmowac ich pamiec
+    def admitScheduledMessages(self, currentTime):
+        for device in self.devices.values():
+            device.admitScheduledMessages(currentTime, self.checkEvictionFeasibilityBeforeRemoving)
 
     #Sprzata po komunikacji na urzadzeniach z devices (pakiety z availableFrom > currentTime traktuje jak
     #nieistniejace). Dla kazdego z nich usuwa:
@@ -214,7 +232,9 @@ class Simulation:
     #dopisuje potwierdzenie (ID odebranego pakietu) do pierwszego pakietu, ktory device wyslalo do senderAddress
     #i ktory pomiesci jeszcze 3 bajty potwierdzenia. Doklejenie jest mozliwe tylko do pakietu, ktory nie byl
     #jeszcze rozsiany (tokensAmount == initialMessageTokens) - jesli takiego nie ma, tworzy nowy pakiet bez
-    #treści (length=0), sluzacy wylacznie do przeniesienia potwierdzenia (taki nosnik ma od razu pelna liczbe tokenow)
+    #treści (length=0), sluzacy wylacznie do przeniesienia potwierdzenia (taki nosnik ma od razu pelna liczbe tokenow).
+    #Nowy nosnik przechodzi przez addPacketIfMemoryAvailable (ten sam mechanizm przyjmowania/eksmisji, co pakiety
+    #otrzymywane od innych urzadzen) - jesli nie ma miejsca nawet po probie eksmisji, potwierdzenie przepada
     def acknowledgePacket(self, device, senderAddress, deliveredPacketID, currentTime):
         for packet in device.packets:
             if (not packet.isRecipientGroup
@@ -226,7 +246,7 @@ class Simulation:
                 packet.acknowledgements.append(deliveredPacketID)
                 return
 
-        device.packets.append(Packet(
+        device.addPacketIfMemoryAvailable(Packet(
             senderAddress=device.address,
             recipientAddress=senderAddress,
             isRecipientGroup=False,
@@ -235,7 +255,7 @@ class Simulation:
             ID=device.allocatePacketID(),
             acknowledgements=[deliveredPacketID],
             length=0,
-        ))
+        ), currentTime, True, self.checkEvictionFeasibilityBeforeRemoving)
 
 
     def calculateDistanceBetweenDevices(self, device1, device2):
@@ -664,6 +684,19 @@ class Simulation:
             timeContactStarted = contactMoment[0]
             advertiser = contactMoment[2]
             scanner = contactMoment[3]
+
+            # wlasne wiadomosci obu urzadzen, ktore staly sie dostepne do tego kontaktu (ale jeszcze nie byly
+            # sprawdzone przy innym kontakcie tego urzadzenia w tym samym kroku), musza wejsc do pamieci
+            # WLASNIE TERAZ, zanim ten kontakt zacznie ja zajmowac - w przeciwnym razie wiadomosc konkurowalaby
+            # o miejsce z kontaktami, ktore chronologicznie nastapily po jej availableFrom, ale zostaly
+            # przetworzone wczesniej (bo admitScheduledMessages wywolywane tylko raz na krok sprawdzaloby ja
+            # zbyt pozno - po wszystkich kontaktach calego kroku, a nie dokladnie w momencie jej dostepnosci).
+            # chronimy pakiety adresowane do partnera tego kontaktu (i jego grupy) przed eksmisja - inaczej
+            # moglaby zgubic cos, co i tak za chwile zostanie mu poprawnie dostarczone w tym samym kontakcie
+            advertiser.admitScheduledMessages(timeContactStarted, self.checkEvictionFeasibilityBeforeRemoving,
+                                               protectedAddress=scanner.address, protectedGroupAddress=scanner.groupAddress)
+            scanner.admitScheduledMessages(timeContactStarted, self.checkEvictionFeasibilityBeforeRemoving,
+                                            protectedAddress=advertiser.address, protectedGroupAddress=advertiser.groupAddress)
 
             currentTime = timeContactStarted  # przechowuje czas biezacy w procesie przesylania
             # pakiet inicjujacy: 6 bajtow (address+groupAddress) wysyla advertiser, potem 6 bajtow odpowiada scanner

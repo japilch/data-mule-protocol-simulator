@@ -51,6 +51,11 @@ class Device:
         self.radioRange = radioRange
         self.routePoints = routePoints
         self.packets = packets
+        # wlasne wiadomosci urzadzenia, ktore jeszcze nie stały się dostępne (availableFrom > aktualny czas) -
+        # czekaja tutaj, a nie w self.packets, zeby nie liczyc sie do zajetosci pamieci, zanim faktycznie
+        # zostana przyjete przez admitScheduledMessages (patrz tam oraz Simulation.admitScheduledMessages
+        # i addDevicesFromFile, ktore to pole wypelnia)
+        self.scheduledPackets = []
         self.transferSpeed = transferSpeed
         self.verticeNumber = verticeNumber
         self.edgePosition = edgePosition
@@ -231,6 +236,23 @@ class Device:
 
         packet.availableFrom = currentTime
         self.packets.append(packet)
+
+
+    #przenosi z self.scheduledPackets do self.packets te wlasne wiadomosci urzadzenia, ktore wlasnie staly
+    #sie dostepne (availableFrom <= currentTime), przepuszczajac kazda przez addPacketIfMemoryAvailable -
+    #dokladnie ten sam mechanizm przyjmowania/eksmisji, co dla pakietow otrzymywanych od innych urzadzen.
+    #Jesli nie ma miejsca nawet po probie eksmisji, wiadomosc przepada tak jak kazdy inny pakiet bez miejsca.
+    #protectedAddress/protectedGroupAddress - jak w addPacketIfMemoryAvailable: gdy wywolywane w trakcie
+    #trwajacego kontaktu (patrz exchangeMessages), powinny chronic pakiety adresowane do aktualnego partnera
+    #tego kontaktu, zeby eksmisja nie zgubila czegos, co i tak za chwile zostanie mu poprawnie dostarczone
+    def admitScheduledMessages(self, currentTime, checkFeasibilityBeforeRemoving,
+                                protectedAddress=None, protectedGroupAddress=None):
+        dueMessages = [packet for packet in self.scheduledPackets if packet.availableFrom <= currentTime]
+        self.scheduledPackets = [packet for packet in self.scheduledPackets if packet.availableFrom > currentTime]
+
+        for packet in dueMessages:
+            self.addPacketIfMemoryAvailable(packet, currentTime, True, checkFeasibilityBeforeRemoving,
+                                             protectedAddress, protectedGroupAddress)
 
 
     def removePacket(self, packet):

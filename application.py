@@ -14,6 +14,7 @@ printMetricsCsvHeader()
 
 currentTime = 0
 for step in range(1, stepsCount):
+    simulation.admitScheduledMessages(currentTime)
     simulation.exchangeMessages(currentTime, stepDuration)
     currentTime += stepDuration
     simulation.receiveAndAcknowledge(currentTime, packetsReceivedPerStep)
