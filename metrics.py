@@ -1,0 +1,40 @@
+#metrics.py
+
+
+def printEnergyConsumption(simulation, currentTime):
+    print(f"--- zuzycie energii (t={currentTime} ms) ---")
+    for address, consumedPower in simulation.getPowerConsumption().items():
+        print(f"  urzadzenie {address}: {consumedPower:.4f} uAh")
+
+
+def printDeliveryMetrics(simulation, currentTime):
+    print(f"--- metryki dostarczania (t={currentTime/1000} s) ---")
+    print(f"  wspolczynnik dostarczenia: {simulation.getDeliveryRatio(currentTime):.4f}")
+    print(f"  wspolczynnik potwierdzonego dostarczenia: {simulation.getConfirmedDeliveryRatio(currentTime):.4f}")
+    print(f"  sredni czas przebywania w sieci: {simulation.getAverageTimeInNetwork()/1000:.2f} s")
+
+
+def printMemoryMetrics(simulation, currentTime):
+    print(f"--- metryki pamieci (t={currentTime/1000} s) ---")
+    print(f"  srednia zajetosc pamieci: {simulation.getAverageMemoryUsage(currentTime):.2%}")
+    print(f"  wariancja zajetosci pamieci: {simulation.getMemoryUsageVariance(currentTime):.6f}")
+    print(f"  odsetek urzadzen zajetych w ponad 90%: {simulation.getHighMemoryUsageDeviceRatio(currentTime):.2%}")
+
+
+#naglowek wiersza CSV wypisywanego przez printMetricsCsvRow - do wypisania raz, przed pierwszym wierszem
+def printMetricsCsvHeader():
+    print("czas [min];wspolczynnik dostarczenia;wspolczynnik potwierdzonego dostarczenia;"
+          "sredni czas przebywania w sieci;srednia zajetosc pamieci;wariancja zajetosci pamieci;"
+          "odsetek urzadzen zajetych w ponad 90%")
+
+
+#jeden wiersz CSV (separator ';', zgodnie z printMetricsCsvHeader) ze wszystkimi metrykami dostarczania
+#i pamieci na dany moment - do wygodnego importu do Excela
+def printMetricsCsvRow(simulation, currentTime):
+    print(f"{currentTime/60000:g};"
+          f"{simulation.getDeliveryRatio(currentTime):.4f};"
+          f"{simulation.getConfirmedDeliveryRatio(currentTime):.4f};"
+          f"{simulation.getAverageTimeInNetwork()/1000:.2f};"
+          f"{simulation.getAverageMemoryUsage(currentTime):.2%};"
+          f"{simulation.getMemoryUsageVariance(currentTime):.6f};"
+          f"{simulation.getHighMemoryUsageDeviceRatio(currentTime):.2%}")
