@@ -15,7 +15,11 @@ class Simulation:
         self.devices = {}
         # these variables are meant to be stored in config file in te future
         self.initialMessageTokens = 16
-        self.packetLengthLimit = 4986 #14 bytes are used for packet header
+
+        #MTU - maksymalny rozmiar kazdego pakietu wysylanego w eterze, w tym pakietow informacyjnych
+        #(oferta/zadanie/info) - patrz capRecordsToMtu/capRecordCountToMtu. Dla pakietu z wiadomoscia
+        #ogranicza, do jakiego rozmiaru moze urosnac doklejajac potwierdzenia (patrz acknowledgePacket)
+        self.packetLengthLimit = 4096
 
         # dane do metryk dostarczania - dotycza tylko wiadomosci indywidualnych (nie grupowych)
         self._messageAvailableFrom = {}  # {(senderAddress, ID): availableFrom} dla kazdej wiadomosci wczytanej z pliku
@@ -346,6 +350,26 @@ class Simulation:
         return totalTime / len(self._deliveredAt)
 
 
+    #MTU (patrz self.packetLengthLimit): pakiet zlozony z naglowka (headerSize bajtow) i listy rekordow
+    #o stalym rozmiarze recordSize kazdy nigdy nie moze dzielic rekordu - jesli caly rekord by sie nie
+    #zmiescil, jest w calosci odkladany na nastepna okazje komunikacyjna (tu: po prostu nie trafia do
+    #listy/liczby wyslanej w tej turze - pozostaje do ponownego rozpatrzenia przy kolejnym kontakcie)
+    def maxRecordsUnderMtu(self, headerSize, recordSize):
+        return max(0, (self.packetLengthLimit - headerSize) // recordSize)
+
+
+    #jak maxRecordsUnderMtu, ale od razu obcina podana liste rekordow (zachowujac jej dotychczasowa
+    #kolejnosc/priorytetyzacje - obcinane sa te na koncu listy)
+    def capRecordsToMtu(self, records, headerSize, recordSize):
+        return records[:self.maxRecordsUnderMtu(headerSize, recordSize)]
+
+
+    #jak capRecordsToMtu, ale gdy mamy tylko liczbe rekordow (np. info packet, ktory nie niesie
+    #faktycznej listy, tylko jej rozmiar - patrz getInfoPacketLength/getOneTokenInfoPacketLength)
+    def capRecordCountToMtu(self, count, headerSize, recordSize):
+        return min(count, self.maxRecordsUnderMtu(headerSize, recordSize))
+
+
     #uzywane tylko tam, gdzie transmisja nie jest poprzedzona wlasnym pakietem ofertowym/informacyjnym
     #niosacym juz 2-bajtowe pole packets_amount (np. przed pakietami jednotokenowymi w fazie optymalizacji) -
     #obie strony ogłaszają sobie wtedy 2-bajtowa liczbe pakietow, ktore zamierzaja wyslac - advertiser pierwszy, potem scanner
@@ -493,14 +517,14 @@ class Simulation:
     #buildDirectRequests, gdy posluzy do zbudowania zadania. Zwraca rowniez rozmiary obu ofert (w bajtach),
     #potrzebne pozniej do ich zwolnienia
     def exchangeDirectOffers(self, advertiser, scanner, currentTime, getOfferedPackets):
-        offerFromAdvertiser = getOfferedPackets(advertiser, scanner, currentTime)
+        offerFromAdvertiser = self.capRecordsToMtu(getOfferedPackets(advertiser, scanner, currentTime), 2, 9)
         offerFromAdvertiserSize = len(offerFromAdvertiser) * 9 + 2  # 2 bajty nagłówka + po 9 na pakiet (3 sender + 3 size + 3 id)
         advertiserOfferTime = self.calculateTransmissionTime(advertiser, scanner, offerFromAdvertiserSize)
         self.chargeTransmissionEnergy(advertiser, scanner, advertiserOfferTime)
         currentTime += advertiserOfferTime
         scanner.consumeMemory(offerFromAdvertiserSize)
 
-        offerFromScanner = getOfferedPackets(scanner, advertiser, currentTime)
+        offerFromScanner = self.capRecordsToMtu(getOfferedPackets(scanner, advertiser, currentTime), 2, 9)
         offerFromScannerSize = len(offerFromScanner) * 9 + 2
         scannerOfferTime = self.calculateTransmissionTime(advertiser, scanner, offerFromScannerSize)
         self.chargeTransmissionEnergy(scanner, advertiser, scannerOfferTime)
@@ -516,8 +540,9 @@ class Simulation:
     #prioritizeFewestTokens przekazywane jest do Device.selectPacketsToRequest (patrz tam)
     def buildDirectRequests(self, advertiser, scanner, currentTime, offerFromAdvertiser, offerFromAdvertiserSize,
                              offerFromScanner, offerFromScannerSize, prioritizeFewestTokens):
-        advertiserRequest = advertiser.selectPacketsToRequest(offerFromScanner, advertiser.getAvailableMemory(currentTime),
-                                                               prioritizeFewestTokens)
+        advertiserRequest = self.capRecordsToMtu(
+            advertiser.selectPacketsToRequest(offerFromScanner, advertiser.getAvailableMemory(currentTime),
+                                               prioritizeFewestTokens), 2, 6)
         advertiser.freeMemory(offerFromScannerSize)
         advertiserRequestSize = len(advertiserRequest) * 6 + 2
         advertiserRequestTime = self.calculateTransmissionTime(advertiser, scanner, advertiserRequestSize)
@@ -525,8 +550,9 @@ class Simulation:
         currentTime += advertiserRequestTime
         scanner.consumeMemory(advertiserRequestSize)
 
-        scannerRequest = scanner.selectPacketsToRequest(offerFromAdvertiser, scanner.getAvailableMemory(currentTime),
-                                                         prioritizeFewestTokens)
+        scannerRequest = self.capRecordsToMtu(
+            scanner.selectPacketsToRequest(offerFromAdvertiser, scanner.getAvailableMemory(currentTime),
+                                            prioritizeFewestTokens), 2, 6)
         scanner.freeMemory(offerFromAdvertiserSize)
         scannerRequestSize = len(scannerRequest) * 6 + 2
         scannerRequestTime = self.calculateTransmissionTime(advertiser, scanner, scannerRequestSize)
@@ -642,21 +668,25 @@ class Simulation:
 
             # teraz faza spraying
             # wymiana pakietow informujacych
-            advertiserInfoPacketLengthInBytes = advertiser.getInfoPacketLength(currentTime, scanner) * 9 + 2  # zlicza tylko pakiety z tokensAmount > 1 przenoszone przez advertisera, nie licząc tych, które ma dla siebie albo ktore adresuje bezposrednio do scannera (te obsluzyl juz etap 3); pakiety z jednym tokenem maja wlasny, osobny pakiet informujacy w fazie optymalizacji
+            advertiserInfoPacketLengthInBytes = self.capRecordCountToMtu(
+                advertiser.getInfoPacketLength(currentTime, scanner), 2, 9) * 9 + 2  # zlicza tylko pakiety z tokensAmount > 1 przenoszone przez advertisera, nie licząc tych, które ma dla siebie albo ktore adresuje bezposrednio do scannera (te obsluzyl juz etap 3); pakiety z jednym tokenem maja wlasny, osobny pakiet informujacy w fazie optymalizacji
             advertiserInfoTime = self.calculateTransmissionTime(advertiser, scanner, advertiserInfoPacketLengthInBytes)  # jest to info packet od advertisera do scannera
             self.chargeTransmissionEnergy(advertiser, scanner, advertiserInfoTime)
             currentTime += advertiserInfoTime
 
-            scannerInfoPacketLengthInBytes = scanner.getInfoPacketLength(currentTime, advertiser) * 9 + 2  # 2 bajty na nagłowek i po 9 na info o jednym pakiecie: 3 na senderAddress, 3 na rozmiar i 3 na id
+            scannerInfoPacketLengthInBytes = self.capRecordCountToMtu(
+                scanner.getInfoPacketLength(currentTime, advertiser), 2, 9) * 9 + 2  # 2 bajty na nagłowek i po 9 na info o jednym pakiecie: 3 na senderAddress, 3 na rozmiar i 3 na id
             scannerInfoTime = self.calculateTransmissionTime(advertiser, scanner, scannerInfoPacketLengthInBytes)
             self.chargeTransmissionEnergy(scanner, advertiser, scannerInfoTime)
             currentTime += scannerInfoTime
 
             # wymiana pakietow z żądaniami wymaga wiedzy, które pakiety wezmie. Nie musi symulowac przekazania, bo symulator ma pelnie wiedzy
-            advertiserRequest = scanner.prepareRequestForAnotherDevice(advertiser.getAvailableMemory(currentTime),
-                                                                       currentTime, advertiser)  # wybiera pakiety od tego z najwieksza liczba tokenow dopoki sie zmieszcza w pamieci advertisera, takze te grupowe
-            scannerRequest = advertiser.prepareRequestForAnotherDevice(scanner.getAvailableMemory(currentTime),
-                                                                       currentTime, scanner)  # żądanie pakietów które będą przesłane dla scannera
+            advertiserRequest = self.capRecordsToMtu(
+                scanner.prepareRequestForAnotherDevice(advertiser.getAvailableMemory(currentTime), currentTime, advertiser),
+                2, 6)  # wybiera pakiety od tego z najwieksza liczba tokenow dopoki sie zmieszcza w pamieci advertisera, takze te grupowe
+            scannerRequest = self.capRecordsToMtu(
+                advertiser.prepareRequestForAnotherDevice(scanner.getAvailableMemory(currentTime), currentTime, scanner),
+                2, 6)  # żądanie pakietów które będą przesłane dla scannera
 
             advertiserRequestLenInBytes = len(advertiserRequest) * 6 + 2
             scannerRequestLenInBytes = len(scannerRequest) * 6 + 2
@@ -727,6 +757,8 @@ class Simulation:
 
             # faza optymalizacji: wymiana tablic ostatnio widzianych urzadzen/grup (patrz recordMeeting/getOneTokenPackets)
 
+            # bez capRecordsToMtu/capRecordCountToMtu - lastMetDevicesSize/lastMetGroupsSize sa parametrami
+            # konfiguracyjnymi urzadzenia, dobieranymi tak, by ich suma nigdy nie przekroczyla MTU (patrz self.packetLengthLimit)
             advertiserOptimizingPacketSize = (len(advertiser.lastMetDevices) + len(
                 advertiser.lastMetGroups)) * 3 + 7  # 3 bytes per record, 7-byte header
             scannerOptimizingPacketSize = (len(scanner.lastMetDevices) + len(scanner.lastMetGroups)) * 3 + 7
@@ -752,12 +784,14 @@ class Simulation:
 
                 # osobny pakiet informujacy, analogiczny do tego z fazy sprayowania (patrz advertiserInfoPacketLengthInBytes
                 # powyzej), ale ogloszajacy wylacznie pakiety z tokensAmount == 1 (patrz getOneTokenInfoPacketLength)
-                advertiserOneTokenInfoPacketLengthInBytes = advertiser.getOneTokenInfoPacketLength(currentTime, scanner) * 9 + 2
+                advertiserOneTokenInfoPacketLengthInBytes = self.capRecordCountToMtu(
+                    advertiser.getOneTokenInfoPacketLength(currentTime, scanner), 2, 9) * 9 + 2
                 advertiserOneTokenInfoTime = self.calculateTransmissionTime(advertiser, scanner, advertiserOneTokenInfoPacketLengthInBytes)
                 self.chargeTransmissionEnergy(advertiser, scanner, advertiserOneTokenInfoTime)
                 currentTime += advertiserOneTokenInfoTime
 
-                scannerOneTokenInfoPacketLengthInBytes = scanner.getOneTokenInfoPacketLength(currentTime, advertiser) * 9 + 2
+                scannerOneTokenInfoPacketLengthInBytes = self.capRecordCountToMtu(
+                    scanner.getOneTokenInfoPacketLength(currentTime, advertiser), 2, 9) * 9 + 2
                 scannerOneTokenInfoTime = self.calculateTransmissionTime(advertiser, scanner, scannerOneTokenInfoPacketLengthInBytes)
                 self.chargeTransmissionEnergy(scanner, advertiser, scannerOneTokenInfoTime)
                 currentTime += scannerOneTokenInfoTime
