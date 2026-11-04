@@ -431,10 +431,13 @@ class Simulation:
                 addressedToAdvertiserPacketsCounter += 1
 
             # jezeli urzadzenia opuscily swoj zasieg, to wycofaj zmiany i zerwij petle
-            # (odejmuje timeStart, bo to jest moment, w ktorym stoja urzadzenia)
+            # (odejmuje timeStart, bo to jest moment, w ktorym stoja urzadzenia). sender/receiver to te
+            # same obiekty, co advertiser/scanner u wywolujacego - podmiana __dict__ (a nie samej
+            # lokalnej zmiennej) przywraca prawdziwy stan tych obiektow do zrzutu z poczatku tej iteracji,
+            # wiec ostatni (nieudany) transfer pakietu faktycznie zostaje wycofany
             if not self.areDevicesInRangeAfterTime(sender, receiver, currentTime - timeStart):
-                sender = copy.deepcopy(senderCopy)
-                receiver = copy.deepcopy(receiverCopy)
+                sender.__dict__ = senderCopy.__dict__
+                receiver.__dict__ = receiverCopy.__dict__
                 break
 
             i += 1
@@ -501,10 +504,13 @@ class Simulation:
                 addressedToAdvertiserPacketsCounter += 1
 
             # jezeli urzadzenia opuscily swoj zasieg, to wycofaj zmiany i zerwij petle
-            # (odejmuje timeStart, bo to jest moment, w ktorym stoja urzadzenia)
+            # (odejmuje timeStart, bo to jest moment, w ktorym stoja urzadzenia). sender/receiver to te
+            # same obiekty, co advertiser/scanner u wywolujacego - podmiana __dict__ (a nie samej
+            # lokalnej zmiennej) przywraca prawdziwy stan tych obiektow do zrzutu z poczatku tej iteracji,
+            # wiec ostatni (nieudany) transfer pakietu faktycznie zostaje wycofany
             if not self.areDevicesInRangeAfterTime(sender, receiver, currentTime - timeStart):
-                sender = copy.deepcopy(senderCopy)
-                receiver = copy.deepcopy(receiverCopy)
+                sender.__dict__ = senderCopy.__dict__
+                receiver.__dict__ = receiverCopy.__dict__
                 break
 
             i += 1
@@ -514,51 +520,69 @@ class Simulation:
     #etap 3 (oferta): advertiser i scanner naprzemian ogłaszają sobie liste wlasnych pakietow zaadresowanych
     #do drugiej strony (getOfferedPackets decyduje, czy indywidualnie, czy grupowo), advertiser pierwszy.
     #Kazda otrzymana oferta zajmuje pamiec odbiorcy od razu po przyjsciu - zostaje zwolniona pozniej, w
-    #buildDirectRequests, gdy posluzy do zbudowania zadania. Zwraca rowniez rozmiary obu ofert (w bajtach),
-    #potrzebne pozniej do ich zwolnienia
+    #buildDirectRequests, gdy posluzy do zbudowania zadania. Koszt transmisji (czas/energia) jest
+    #naliczany niezaleznie od wyniku (bajty i tak zostaly wyslane w eter), ale oferty, dla ktorej odbiorca
+    #nie ma miejsca, nie da sie przyjac - traktujemy ja wowczas jak pusta (konsekwentnie z addPacketIfMemoryAvailable,
+    #gdzie pakiet bez miejsca po prostu przepada) i nie rezerwujemy dla niej pamieci. Zwraca rowniez
+    #rozmiary obu (faktycznie przyjetych) ofert w bajtach, potrzebne pozniej do ich zwolnienia
     def exchangeDirectOffers(self, advertiser, scanner, currentTime, getOfferedPackets):
         offerFromAdvertiser = self.capRecordsToMtu(getOfferedPackets(advertiser, scanner, currentTime), 2, 9)
         offerFromAdvertiserSize = len(offerFromAdvertiser) * 9 + 2  # 2 bajty nagłówka + po 9 na pakiet (3 sender + 3 size + 3 id)
         advertiserOfferTime = self.calculateTransmissionTime(advertiser, scanner, offerFromAdvertiserSize)
         self.chargeTransmissionEnergy(advertiser, scanner, advertiserOfferTime)
         currentTime += advertiserOfferTime
-        scanner.consumeMemory(offerFromAdvertiserSize)
+        if scanner.getAvailableMemory(currentTime) >= offerFromAdvertiserSize:
+            scanner.consumeMemory(offerFromAdvertiserSize)
+        else:
+            offerFromAdvertiser, offerFromAdvertiserSize = [], 0
 
         offerFromScanner = self.capRecordsToMtu(getOfferedPackets(scanner, advertiser, currentTime), 2, 9)
         offerFromScannerSize = len(offerFromScanner) * 9 + 2
         scannerOfferTime = self.calculateTransmissionTime(advertiser, scanner, offerFromScannerSize)
         self.chargeTransmissionEnergy(scanner, advertiser, scannerOfferTime)
         currentTime += scannerOfferTime
-        advertiser.consumeMemory(offerFromScannerSize)
+        if advertiser.getAvailableMemory(currentTime) >= offerFromScannerSize:
+            advertiser.consumeMemory(offerFromScannerSize)
+        else:
+            offerFromScanner, offerFromScannerSize = [], 0
 
         return currentTime, offerFromAdvertiser, offerFromAdvertiserSize, offerFromScanner, offerFromScannerSize
 
 
-    #etap 3 (zadanie): advertiser analizuje oferte scannera (offerFromScanner) i od razu potem zwalnia dla
-    #niej pamiec (nie jest juz potrzebna) - wynikiem jest advertiserRequest, ktory po wyslaniu zajmuje pamiec
-    #scannera do czasu wykorzystania w transmisji. Scanner analogicznie analizuje offerFromAdvertiser.
-    #prioritizeFewestTokens przekazywane jest do Device.selectPacketsToRequest (patrz tam)
+    #etap 3 (zadanie): advertiser najpierw zwalnia pamiec oferty scannera (offerFromScanner), bo nie jest
+    #juz potrzebna, a dopiero potem - majac przez to prawdziwy obraz wolnej pamieci - analizuje, ktore
+    #pakiety zazadac (wynikiem jest advertiserRequest, ktory po wyslaniu zajmuje pamiec scannera do czasu
+    #wykorzystania w transmisji). Scanner analogicznie zwalnia i analizuje offerFromAdvertiser. Tak jak
+    #oferta (patrz exchangeDirectOffers), zadanie, dla ktorego odbiorca nie ma miejsca, nie jest przyjmowane
+    #(traktujemy je jak puste - nic nie zostanie na tej podstawie przeslane). prioritizeFewestTokens
+    #przekazywane jest do Device.selectPacketsToRequest (patrz tam)
     def buildDirectRequests(self, advertiser, scanner, currentTime, offerFromAdvertiser, offerFromAdvertiserSize,
                              offerFromScanner, offerFromScannerSize, prioritizeFewestTokens):
+        advertiser.freeMemory(offerFromScannerSize)
         advertiserRequest = self.capRecordsToMtu(
             advertiser.selectPacketsToRequest(offerFromScanner, advertiser.getAvailableMemory(currentTime),
                                                prioritizeFewestTokens), 2, 6)
-        advertiser.freeMemory(offerFromScannerSize)
         advertiserRequestSize = len(advertiserRequest) * 6 + 2
         advertiserRequestTime = self.calculateTransmissionTime(advertiser, scanner, advertiserRequestSize)
         self.chargeTransmissionEnergy(advertiser, scanner, advertiserRequestTime)
         currentTime += advertiserRequestTime
-        scanner.consumeMemory(advertiserRequestSize)
+        if scanner.getAvailableMemory(currentTime) >= advertiserRequestSize:
+            scanner.consumeMemory(advertiserRequestSize)
+        else:
+            advertiserRequest, advertiserRequestSize = [], 0
 
+        scanner.freeMemory(offerFromAdvertiserSize)
         scannerRequest = self.capRecordsToMtu(
             scanner.selectPacketsToRequest(offerFromAdvertiser, scanner.getAvailableMemory(currentTime),
                                             prioritizeFewestTokens), 2, 6)
-        scanner.freeMemory(offerFromAdvertiserSize)
         scannerRequestSize = len(scannerRequest) * 6 + 2
         scannerRequestTime = self.calculateTransmissionTime(advertiser, scanner, scannerRequestSize)
         self.chargeTransmissionEnergy(scanner, advertiser, scannerRequestTime)
         currentTime += scannerRequestTime
-        advertiser.consumeMemory(scannerRequestSize)
+        if advertiser.getAvailableMemory(currentTime) >= scannerRequestSize:
+            advertiser.consumeMemory(scannerRequestSize)
+        else:
+            scannerRequest, scannerRequestSize = [], 0
 
         return currentTime, advertiserRequest, advertiserRequestSize, scannerRequest, scannerRequestSize
 

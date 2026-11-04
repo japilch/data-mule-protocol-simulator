@@ -78,7 +78,9 @@ class Device:
 
         # bufor okrezny (senderAddress, ID) pakietow, ktore to urzadzenie juz odebralo jako finalny adresat
         # (patrz Simulation.receiveAndAcknowledge) - uzywany do tego, by nie wnioskowac ponownie o pakiet,
-        # ktorego dane urzadzenie juz nie posiada, ale ktory juz raz odebrało i skonsumowało
+        # ktorego dane urzadzenie juz nie posiada, ale ktory juz raz odebrało i skonsumowało. Jak kazdy
+        # bufor okrezny, chroni tylko w granicach receivedRegisterSize ostatnio odebranych pakietow -
+        # starszy wpis moze zostac nadpisany i wtedy ochrona przed duplikatem dla niego przepada
         self.receivedRegisterSize = receivedRegisterSize
         self.receivedRegister = [None] * receivedRegisterSize
         self.receivedRegisterWriteIndex = 0
@@ -155,13 +157,16 @@ class Device:
         return packets
 
 
-    #jak getPacketsAddressedTo, ale dla pakietow grupowych zaadresowanych do groupAddress
+    #jak getPacketsAddressedTo, ale dla pakietow grupowych zaadresowanych do groupAddress - sortowane
+    #rosnaco (a nie malejaco) po liczbie tokenow, bo etap 3b oferuje pakiety grupowe od najmniejszej
+    #liczby tokenow (patrz exchangeMessages); dzieki temu, jesli oferta zostanie obcieta do MTU
+    #(capRecordsToMtu), to wlasnie te pakiety przetrwaja obciecie
     def getPacketsAddressedToGroup(self, groupAddress, currentTime):
         packets = [packet for packet in self.packets
                    if packet.isRecipientGroup
                    and packet.recipientAddress == groupAddress
                    and packet.availableFrom <= currentTime]
-        packets.sort(key=lambda packet: packet.tokensAmount, reverse=True)
+        packets.sort(key=lambda packet: packet.tokensAmount)
         return packets
 
 
