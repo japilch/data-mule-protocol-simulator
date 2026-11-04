@@ -10,16 +10,36 @@ from packet import Packet
 
 class Simulation:
 
-    def __init__(self):
+    def __init__(self,
+                 checkEvictionFeasibilityBeforeRemoving=True,
+                 lowPriorityTokensThreshold=2,
+                 initialMessageTokens=16,
+                 packetLengthLimit=4096,
+                 lastMetDevicesSize=250,
+                 lastMetGroupsSize=500,
+                 receivedRegisterSize=250):
         #each device is stored under its address, name also can be a good option
         self.devices = {}
         # these variables are meant to be stored in config file in te future
-        self.initialMessageTokens = 16
+        self.initialMessageTokens = initialMessageTokens
+
+        #strategia usuwania pakietow o niskim priorytecie w Device.addPacketIfMemoryAvailable, gdy nowy
+        #pakiet nie miesci sie od razu. True (domyslnie) - najpierw sprawdz, czy usuniecie wszystkich
+        #dozwolonych pakietow w ogole wystarczy, i usuwaj tylko wtedy (unika bezcelowej straty danych,
+        #gdy przychodzacy pakiet i tak by nie zmiescil). False - usuwaj "na slepo", bez tego sprawdzenia
+        self.checkEvictionFeasibilityBeforeRemoving = checkEvictionFeasibilityBeforeRemoving
 
         #MTU - maksymalny rozmiar kazdego pakietu wysylanego w eterze, w tym pakietow informacyjnych
         #(oferta/zadanie/info) - patrz capRecordsToMtu/capRecordCountToMtu. Dla pakietu z wiadomoscia
         #ogranicza, do jakiego rozmiaru moze urosnac doklejajac potwierdzenia (patrz acknowledgePacket)
-        self.packetLengthLimit = 4096
+        self.packetLengthLimit = packetLengthLimit
+
+        # parametry przekazywane kazdemu urzadzeniu tworzonemu w addDevicesFromFile - patrz Device.__init__
+        # (lowPriorityTokensThreshold, lastMetDevicesSize, lastMetGroupsSize, receivedRegisterSize)
+        self.lowPriorityTokensThreshold = lowPriorityTokensThreshold
+        self.lastMetDevicesSize = lastMetDevicesSize
+        self.lastMetGroupsSize = lastMetGroupsSize
+        self.receivedRegisterSize = receivedRegisterSize
 
         # dane do metryk dostarczania - dotycza tylko wiadomosci indywidualnych (nie grupowych)
         self._messageAvailableFrom = {}  # {(senderAddress, ID): availableFrom} dla kazdej wiadomosci wczytanej z pliku
@@ -89,7 +109,11 @@ class Simulation:
                 routePoints = routeJson['route'],
                 packets = groupedMessages[deviceData['address']],
                 verticeNumber=0,
-                edgePosition=0
+                edgePosition=0,
+                lowPriorityTokensThreshold=self.lowPriorityTokensThreshold,
+                lastMetDevicesSize=self.lastMetDevicesSize,
+                lastMetGroupsSize=self.lastMetGroupsSize,
+                receivedRegisterSize=self.receivedRegisterSize,
             )
 
             device.sortPacketsByAvailabilityTime()
@@ -445,6 +469,7 @@ class Simulation:
 
                 # funkcja ta: sprawdza, czy pakiet miesci sie w pamieci urzadzenia. Jesli tak, dodaje, jesli nie, probuje usunac pakiety ponizej limitu (chroniac te adresowane do sender/sender.groupAddress - patrz addPacketIfMemoryAvailable). Jesli nie przynosi to skutku, pakiet przepada. Po zakonczeniu aktualizuje zuzycie pamieci. Pakiet staje sie dostepny u odbiorcy od currentTime
                 receiver.addPacketIfMemoryAvailable(packet, currentTime, isRemovingAllowed,
+                                                     self.checkEvictionFeasibilityBeforeRemoving,
                                                      protectedAddress=sender.address, protectedGroupAddress=sender.groupAddress)
 
                 # funkcja ta usuwa pakiet i aktualizuje zajetosc pamieci (pomijane, gdy nadawca ma zostac swoja kopia, np. przy sprayowaniu)
@@ -461,6 +486,7 @@ class Simulation:
                 self.chargeTransmissionEnergy(receiver, sender, transmissionTime)  # receiver wysyla do sender
                 currentTime += transmissionTime
                 sender.addPacketIfMemoryAvailable(packet, currentTime, isRemovingAllowed,
+                                                   self.checkEvictionFeasibilityBeforeRemoving,
                                                    protectedAddress=receiver.address, protectedGroupAddress=receiver.groupAddress)
                 if removeFromSender:
                     receiver.removePacket(packet)
@@ -511,9 +537,11 @@ class Simulation:
                     packetCopy.tokensAmount = math.floor(packet.tokensAmount / 2)
                     packet.tokensAmount = math.ceil(packet.tokensAmount / 2)  # zostaje u nadawcy, nie usuwamy
                     receiver.addPacketIfMemoryAvailable(packetCopy, currentTime, True,
+                                                         self.checkEvictionFeasibilityBeforeRemoving,
                                                          protectedAddress=sender.address, protectedGroupAddress=sender.groupAddress)
                 else:
                     receiver.addPacketIfMemoryAvailable(packet, currentTime, True,
+                                                         self.checkEvictionFeasibilityBeforeRemoving,
                                                          protectedAddress=sender.address, protectedGroupAddress=sender.groupAddress)
                     sender.removePacket(packet)
 
@@ -532,9 +560,11 @@ class Simulation:
                     packetCopy.tokensAmount = math.floor(packet.tokensAmount / 2)
                     packet.tokensAmount = math.ceil(packet.tokensAmount / 2)  # zostaje u nadawcy (receiver), nie usuwamy
                     sender.addPacketIfMemoryAvailable(packetCopy, currentTime, True,
+                                                       self.checkEvictionFeasibilityBeforeRemoving,
                                                        protectedAddress=receiver.address, protectedGroupAddress=receiver.groupAddress)
                 else:
                     sender.addPacketIfMemoryAvailable(packet, currentTime, True,
+                                                       self.checkEvictionFeasibilityBeforeRemoving,
                                                        protectedAddress=receiver.address, protectedGroupAddress=receiver.groupAddress)
                     receiver.removePacket(packet)
 

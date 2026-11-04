@@ -34,6 +34,7 @@ class Device:
                  lastMetDevicesSize=250,
                  lastMetGroupsSize=500,
                  receivedRegisterSize=250,
+                 lowPriorityTokensThreshold=2,
                  singleAdvertisingConsumption=0.2,  # w mikroamperogodzinach, koszt jednego (punktowego) rozgloszenia
                  ):
         self.address = address
@@ -65,7 +66,7 @@ class Device:
 
         # pakiety z tokensAmount ponizej lub rownym tej wartosci moga zostac usuniete,
         # jesli trzeba zrobic miejsce na nowo przychodzacy pakiet
-        self.lowPriorityTokensThreshold = 2
+        self.lowPriorityTokensThreshold = lowPriorityTokensThreshold
 
         # bufory okrezne z adresami ostatnio napotkanych urzadzen/grup, uzywane do wyznaczania,
         # ktore urzadzenie jest lepszym nosicielem dla pakietow z jednym tokenem (patrz recordMeeting, getOneTokenPackets)
@@ -195,8 +196,14 @@ class Device:
     #do urzadzenia protectedAddress lub do jego grupy protectedGroupAddress (czyli do urzadzenia, z ktorym
     #wlasnie trwa komunikacja) nie sa usuwane w ten sposob, bo moga byc jeszcze potrzebne do przekazania
     #wlasnie temu urzadzeniu w tej samej turze. Jesli mimo to nie ma miejsca, pakiet przepada. Pakiet staje
-    #sie dostepny (do dalszego przesylania) od currentTime
-    def addPacketIfMemoryAvailable(self, packet, currentTime, isRemovingAllowed, protectedAddress=None, protectedGroupAddress=None):
+    #sie dostepny (do dalszego przesylania) od currentTime.
+    #checkFeasibilityBeforeRemoving (patrz Simulation.checkEvictionFeasibilityBeforeRemoving) decyduje o
+    #strategii usuwania: True - najpierw sprawdzamy, czy usuniecie wszystkich dozwolonych pakietow w ogole
+    #wystarczy, i usuwamy tylko wtedy (inaczej pakiet i tak by przepadl, a usuwanie bylo by bezcelowa strata
+    #danych); False - usuwamy "na slepo", po jednym, dopoki nie zrobi sie miejsca albo nie zabraknie kandydatow,
+    #nawet jesli finalnie i tak nie wystarczy
+    def addPacketIfMemoryAvailable(self, packet, currentTime, isRemovingAllowed, checkFeasibilityBeforeRemoving=True,
+                                    protectedAddress=None, protectedGroupAddress=None):
         packetLength = packet.getTransmissionLength()
 
         if packetLength > self.getAvailableMemory(currentTime) and isRemovingAllowed:
@@ -207,10 +214,17 @@ class Device:
                  and not (not p.isRecipientGroup and p.recipientAddress == protectedAddress)),
                 key=lambda p: p.tokensAmount
             )
-            for removablePacket in removablePackets:
-                if packetLength <= self.getAvailableMemory(currentTime):
-                    break
-                self.removePacket(removablePacket)
+            if checkFeasibilityBeforeRemoving:
+                freeableMemory = sum(p.getTransmissionLength() for p in removablePackets)
+                shouldAttemptRemoval = packetLength <= self.getAvailableMemory(currentTime) + freeableMemory
+            else:
+                shouldAttemptRemoval = True
+
+            if shouldAttemptRemoval:
+                for removablePacket in removablePackets:
+                    if packetLength <= self.getAvailableMemory(currentTime):
+                        break
+                    self.removePacket(removablePacket)
 
         if packetLength > self.getAvailableMemory(currentTime):
             return  # nawet po probie zwolnienia miejsca pakiet sie nie miesci - zostaje utracony
