@@ -350,6 +350,43 @@ class Simulation:
         return totalTime / len(self._deliveredAt)
 
 
+    #zajetosc pamieci (0.0-1.0) kazdego urzadzenia w chwili currentTime: (pojemnosc - wolna pamiec) / pojemnosc.
+    #Wolna pamiec (getAvailableMemory) uwzglednia zarowno pakiety faktycznie przechowywane, jak i pamiec
+    #zarezerwowana na trwajaca wymiane (patrz Device.consumeMemory/freeMemory)
+    def _getMemoryUsageRatios(self, currentTime):
+        return [
+            (device.availableMemory - device.getAvailableMemory(currentTime)) / device.availableMemory
+            for device in self.devices.values()
+        ]
+
+
+    #srednia zajetosc pamieci (0.0-1.0) po wszystkich urzadzeniach
+    def getAverageMemoryUsage(self, currentTime):
+        usageRatios = self._getMemoryUsageRatios(currentTime)
+        if not usageRatios:
+            return 0.0
+        return sum(usageRatios) / len(usageRatios)
+
+
+    #wariancja zajetosci pamieci po wszystkich urzadzeniach (populacyjna, bo liczymy po calej populacji
+    #urzadzen w symulacji, a nie po probie)
+    def getMemoryUsageVariance(self, currentTime):
+        usageRatios = self._getMemoryUsageRatios(currentTime)
+        if not usageRatios:
+            return 0.0
+        average = sum(usageRatios) / len(usageRatios)
+        return sum((usage - average) ** 2 for usage in usageRatios) / len(usageRatios)
+
+
+    #odsetek (0.0-1.0) urzadzen, ktorych pamiec jest zajeta w ponad highUsageThreshold (domyslnie 90%)
+    def getHighMemoryUsageDeviceRatio(self, currentTime, highUsageThreshold=0.9):
+        usageRatios = self._getMemoryUsageRatios(currentTime)
+        if not usageRatios:
+            return 0.0
+        highUsageCount = sum(1 for usage in usageRatios if usage > highUsageThreshold)
+        return highUsageCount / len(usageRatios)
+
+
     #MTU (patrz self.packetLengthLimit): pakiet zlozony z naglowka (headerSize bajtow) i listy rekordow
     #o stalym rozmiarze recordSize kazdy nigdy nie moze dzielic rekordu - jesli caly rekord by sie nie
     #zmiescil, jest w calosci odkladany na nastepna okazje komunikacyjna (tu: po prostu nie trafia do
