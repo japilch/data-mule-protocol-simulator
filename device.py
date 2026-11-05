@@ -260,7 +260,7 @@ class Device:
         if packetLength > self.getAvailableMemory(currentTime) and isRemovingAllowed:
             removablePackets = sorted(
                 (p for p in self.packets
-                 if p.tokensAmount <= self.lowPriorityTokensThreshold
+                 if p.tokensAmount < self.lowPriorityTokensThreshold
                  and not (p.isRecipientGroup and p.recipientAddress == protectedGroupAddress)
                  and not (not p.isRecipientGroup and p.recipientAddress == protectedAddress)),
                 key=lambda p: p.tokensAmount
