@@ -723,15 +723,11 @@ class Simulation:
         while addressedToScannerPacketsCounter < len(
                 packetsAddressedToScanner) or addressedToAdvertiserPacketsCounter < len(packetsAddressedToAdvertiser):
 
-            # zrzut stanu do ew. wycofania (patrz nizej) - tylko pola, ktore ta funkcja faktycznie zmienia
-            # w jednej iteracji: packets (dodanie/usuniecie pakietu, w tym mutacja jego availableFrom -
-            # dlatego kopiujemy GLEBOKO, a nie tylko liste) i consumedPower (zwykla liczba). Nie kopiujemy
-            # calego urzadzenia - reszta jego pol (lastMetDevices, lastMetGroups, receivedRegister,
-            # routePoints, scheduledPackets...) nie jest tu w ogole dotykana, a to one dominowaly koszt
-            # pelnego copy.deepcopy(device)
-            senderPacketsSnapshot = copy.deepcopy(sender.packets)
+            # zrzut stanu do ew. wycofania (patrz nizej) - tylko consumedPower obu urzadzen (zwykle liczby).
+            # Lista packets NIE jest tu kopiowana - addPacketIfMemoryAvailable zwraca (czyDodano,
+            # eksmitowanePakiety), co pozwala wycofanie zrobic precyzyjnie (patrz nizej), bez kopiowania
+            # czegokolwiek proporcjonalnego do liczby pakietow urzadzenia
             senderConsumedPowerSnapshot = sender.consumedPower
-            receiverPacketsSnapshot = copy.deepcopy(receiver.packets)
             receiverConsumedPowerSnapshot = receiver.consumedPower
 
             advertiserHasPacketLeft = addressedToScannerPacketsCounter < len(packetsAddressedToScanner)
@@ -744,14 +740,18 @@ class Simulation:
                 self.chargeTransmissionEnergy(sender, receiver, transmissionTime)  # sender wysyla do receiver
                 currentTime += transmissionTime
 
+                oldAvailableFrom = packet.availableFrom
                 # funkcja ta: sprawdza, czy pakiet miesci sie w pamieci urzadzenia. Jesli tak, dodaje, jesli nie, probuje usunac pakiety ponizej limitu (chroniac te adresowane do sender/sender.groupAddress - patrz addPacketIfMemoryAvailable). Jesli nie przynosi to skutku, pakiet przepada. Po zakonczeniu aktualizuje zuzycie pamieci. Pakiet staje sie dostepny u odbiorcy od currentTime
-                receiver.addPacketIfMemoryAvailable(packet, currentTime, isRemovingAllowed,
+                wasAdded, evicted = receiver.addPacketIfMemoryAvailable(packet, currentTime, isRemovingAllowed,
                                                      self.checkEvictionFeasibilityBeforeRemoving,
                                                      protectedAddress=sender.address, protectedGroupAddress=sender.groupAddress)
+                addedToDevice, removedFromDevice, removedFromIndex = receiver, None, None
 
                 # funkcja ta usuwa pakiet i aktualizuje zajetosc pamieci (pomijane, gdy nadawca ma zostac swoja kopia, np. przy sprayowaniu)
                 if removeFromSender:
+                    removedFromIndex = sender.packets.index(packet)  # patrz komentarz o wycofaniu nizej
                     sender.removePacket(packet)
+                    removedFromDevice = sender
 
                 addressedToScannerPacketsCounter += 1
 
@@ -762,21 +762,35 @@ class Simulation:
                 transmissionTime = self.calculateTransmissionTime(sender, receiver, packet.getTransmissionLength())
                 self.chargeTransmissionEnergy(receiver, sender, transmissionTime)  # receiver wysyla do sender
                 currentTime += transmissionTime
-                sender.addPacketIfMemoryAvailable(packet, currentTime, isRemovingAllowed,
+
+                oldAvailableFrom = packet.availableFrom
+                wasAdded, evicted = sender.addPacketIfMemoryAvailable(packet, currentTime, isRemovingAllowed,
                                                    self.checkEvictionFeasibilityBeforeRemoving,
                                                    protectedAddress=receiver.address, protectedGroupAddress=receiver.groupAddress)
+                addedToDevice, removedFromDevice, removedFromIndex = sender, None, None
                 if removeFromSender:
+                    removedFromIndex = receiver.packets.index(packet)  # patrz komentarz o wycofaniu nizej
                     receiver.removePacket(packet)
+                    removedFromDevice = receiver
 
                 addressedToAdvertiserPacketsCounter += 1
 
             # jezeli urzadzenia opuscily swoj zasieg, to wycofaj zmiany i zerwij petle (odejmuje timeStart,
-            # bo to jest moment, w ktorym stoja urzadzenia). Przywracamy tylko te pola, ktore ten blok
-            # faktycznie zmienil (patrz zrzut wyzej) - to w pelni wycofuje ostatni (nieudany) transfer pakietu
+            # bo to jest moment, w ktorym stoja urzadzenia). Przywracamy precyzyjnie tylko to, co ten blok
+            # faktycznie zmienil - odwrotnosc kazdej z operacji wykonanych wyzej - a nie cala liste packets.
+            # Eksmitowane/usuniete pakiety wracaja na SWOJA DOKLADNA, oryginalna pozycje (nie na koniec listy) -
+            # w wielu miejscach kodu stabilne sortowanie po tokensAmount rozstrzyga remisy wg wzglednej
+            # kolejnosci w packets, wiec jakakolwiek inna kolejnosc zmienia wynik symulacji, mimo ze zbior
+            # pakietow jest ten sam
             if not self.areDevicesInRangeAfterTime(sender, receiver, currentTime - timeStart):
-                sender.packets = senderPacketsSnapshot
+                if wasAdded:
+                    addedToDevice.packets.remove(packet)
+                    packet.availableFrom = oldAvailableFrom
+                for index, evictedPacket in reversed(evicted):
+                    addedToDevice.packets.insert(index, evictedPacket)
+                if removedFromDevice is not None:
+                    removedFromDevice.packets.insert(removedFromIndex, packet)
                 sender.consumedPower = senderConsumedPowerSnapshot
-                receiver.packets = receiverPacketsSnapshot
                 receiver.consumedPower = receiverConsumedPowerSnapshot
                 break
 
@@ -795,16 +809,19 @@ class Simulation:
         while addressedToScannerPacketsCounter < len(
                 packetsAddressedToScanner) or addressedToAdvertiserPacketsCounter < len(packetsAddressedToAdvertiser):
 
-            # zrzut stanu do ew. wycofania (patrz nizej) - tylko pola, ktore ta funkcja faktycznie zmienia
-            # w jednej iteracji: packets (dodanie/usuniecie pakietu, w tym mutacja jego availableFrom oraz,
-            # dla pakietu z tokensAmount > 1, mutacja tokensAmount u nadawcy - dlatego kopiujemy GLEBOKO,
-            # a nie tylko liste) i consumedPower (zwykla liczba). Nie kopiujemy calego urzadzenia - reszta
-            # jego pol (lastMetDevices, lastMetGroups, receivedRegister, routePoints, scheduledPackets...)
-            # nie jest tu w ogole dotykana, a to one dominowaly koszt pelnego copy.deepcopy(device)
-            senderPacketsSnapshot = copy.deepcopy(sender.packets)
+            # zrzut stanu do ew. wycofania (patrz nizej) - tylko consumedPower obu urzadzen (zwykle liczby).
+            # Lista packets NIE jest tu kopiowana - addPacketIfMemoryAvailable zwraca (czyDodano,
+            # eksmitowanePakiety), co pozwala wycofanie zrobic precyzyjnie (patrz nizej), bez kopiowania
+            # czegokolwiek proporcjonalnego do liczby pakietow urzadzenia
             senderConsumedPowerSnapshot = sender.consumedPower
-            receiverPacketsSnapshot = copy.deepcopy(receiver.packets)
             receiverConsumedPowerSnapshot = receiver.consumedPower
+
+            # dokladnie jedno z (oldAvailableFrom, oldTokensAmount) zostanie ustawione nizej, w zaleznosci
+            # od tego, czy pakiet byl w calosci przekazany, czy podzielony - rollback sprawdza, ktore
+            oldAvailableFrom = None
+            oldTokensAmount = None
+            removedFromDevice = None
+            removedFromIndex = None
 
             advertiserHasPacketLeft = addressedToScannerPacketsCounter < len(packetsAddressedToScanner)
             scannerHasPacketLeft = addressedToAdvertiserPacketsCounter < len(packetsAddressedToAdvertiser)
@@ -819,15 +836,21 @@ class Simulation:
                 if packet.tokensAmount > 1:
                     packetCopy = copy.deepcopy(packet)
                     packetCopy.tokensAmount = math.floor(packet.tokensAmount / 2)
+                    oldTokensAmount = packet.tokensAmount
                     packet.tokensAmount = math.ceil(packet.tokensAmount / 2)  # zostaje u nadawcy, nie usuwamy
-                    receiver.addPacketIfMemoryAvailable(packetCopy, currentTime, True,
+                    wasAdded, evicted = receiver.addPacketIfMemoryAvailable(packetCopy, currentTime, True,
                                                          self.checkEvictionFeasibilityBeforeRemoving,
                                                          protectedAddress=sender.address, protectedGroupAddress=sender.groupAddress)
+                    addedPacket, addedToDevice = packetCopy, receiver
                 else:
-                    receiver.addPacketIfMemoryAvailable(packet, currentTime, True,
+                    oldAvailableFrom = packet.availableFrom
+                    wasAdded, evicted = receiver.addPacketIfMemoryAvailable(packet, currentTime, True,
                                                          self.checkEvictionFeasibilityBeforeRemoving,
                                                          protectedAddress=sender.address, protectedGroupAddress=sender.groupAddress)
+                    addedPacket, addedToDevice = packet, receiver
+                    removedFromIndex = sender.packets.index(packet)  # patrz komentarz o wycofaniu nizej
                     sender.removePacket(packet)
+                    removedFromDevice = sender
 
                 addressedToScannerPacketsCounter += 1
 
@@ -842,25 +865,43 @@ class Simulation:
                 if packet.tokensAmount > 1:
                     packetCopy = copy.deepcopy(packet)
                     packetCopy.tokensAmount = math.floor(packet.tokensAmount / 2)
+                    oldTokensAmount = packet.tokensAmount
                     packet.tokensAmount = math.ceil(packet.tokensAmount / 2)  # zostaje u nadawcy (receiver), nie usuwamy
-                    sender.addPacketIfMemoryAvailable(packetCopy, currentTime, True,
+                    wasAdded, evicted = sender.addPacketIfMemoryAvailable(packetCopy, currentTime, True,
                                                        self.checkEvictionFeasibilityBeforeRemoving,
                                                        protectedAddress=receiver.address, protectedGroupAddress=receiver.groupAddress)
+                    addedPacket, addedToDevice = packetCopy, sender
                 else:
-                    sender.addPacketIfMemoryAvailable(packet, currentTime, True,
+                    oldAvailableFrom = packet.availableFrom
+                    wasAdded, evicted = sender.addPacketIfMemoryAvailable(packet, currentTime, True,
                                                        self.checkEvictionFeasibilityBeforeRemoving,
                                                        protectedAddress=receiver.address, protectedGroupAddress=receiver.groupAddress)
+                    addedPacket, addedToDevice = packet, sender
+                    removedFromIndex = receiver.packets.index(packet)  # patrz komentarz o wycofaniu nizej
                     receiver.removePacket(packet)
+                    removedFromDevice = receiver
 
                 addressedToAdvertiserPacketsCounter += 1
 
             # jezeli urzadzenia opuscily swoj zasieg, to wycofaj zmiany i zerwij petle (odejmuje timeStart,
-            # bo to jest moment, w ktorym stoja urzadzenia). Przywracamy tylko te pola, ktore ten blok
-            # faktycznie zmienil (patrz zrzut wyzej) - to w pelni wycofuje ostatni (nieudany) transfer/podzial
+            # bo to jest moment, w ktorym stoja urzadzenia). Przywracamy precyzyjnie tylko to, co ten blok
+            # faktycznie zmienil - odwrotnosc kazdej z operacji wykonanych wyzej - a nie cala liste packets.
+            # Eksmitowane/usuniete pakiety wracaja na SWOJA DOKLADNA, oryginalna pozycje (nie na koniec listy) -
+            # w wielu miejscach kodu stabilne sortowanie po tokensAmount rozstrzyga remisy wg wzglednej
+            # kolejnosci w packets, wiec jakakolwiek inna kolejnosc zmienia wynik symulacji, mimo ze zbior
+            # pakietow jest ten sam
             if not self.areDevicesInRangeAfterTime(sender, receiver, currentTime - timeStart):
-                sender.packets = senderPacketsSnapshot
+                if wasAdded:
+                    addedToDevice.packets.remove(addedPacket)
+                    if oldAvailableFrom is not None:
+                        addedPacket.availableFrom = oldAvailableFrom
+                for index, evictedPacket in reversed(evicted):
+                    addedToDevice.packets.insert(index, evictedPacket)
+                if oldTokensAmount is not None:
+                    packet.tokensAmount = oldTokensAmount  # oryginal zostal u nadawcy - odwroc podzial
+                if removedFromDevice is not None:
+                    removedFromDevice.packets.insert(removedFromIndex, packet)
                 sender.consumedPower = senderConsumedPowerSnapshot
-                receiver.packets = receiverPacketsSnapshot
                 receiver.consumedPower = receiverConsumedPowerSnapshot
                 break
 

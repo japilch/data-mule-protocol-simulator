@@ -252,10 +252,15 @@ class Device:
     #strategii usuwania: True - najpierw sprawdzamy, czy usuniecie wszystkich dozwolonych pakietow w ogole
     #wystarczy, i usuwamy tylko wtedy (inaczej pakiet i tak by przepadl, a usuwanie bylo by bezcelowa strata
     #danych); False - usuwamy "na slepo", po jednym, dopoki nie zrobi sie miejsca albo nie zabraknie kandydatow,
-    #nawet jesli finalnie i tak nie wystarczy
+    #nawet jesli finalnie i tak nie wystarczy.
+    #Zwraca (czyDodano, eksmitowanePakiety) - eksmitowanePakiety to lista (indeks, pakiet) par, gdzie
+    #indeks to pozycja pakietu w self.packets W MOMENCIE jego usuniecia (patrz nizej, czemu to wazne).
+    #Pozwala wywolujacemu precyzyjnie wycofac skutki tego wywolania (patrz
+    #transmitDirectPackets/transmitDirectGroupPackets), bez kopiowania calej self.packets
     def addPacketIfMemoryAvailable(self, packet, currentTime, isRemovingAllowed, checkFeasibilityBeforeRemoving=True,
                                     protectedAddress=None, protectedGroupAddress=None):
         packetLength = packet.getTransmissionLength()
+        evictedPackets = []
 
         if packetLength > self.getAvailableMemory(currentTime) and isRemovingAllowed:
             removablePackets = sorted(
@@ -275,13 +280,21 @@ class Device:
                 for removablePacket in removablePackets:
                     if packetLength <= self.getAvailableMemory(currentTime):
                         break
+                    # indeks PRZED usunieciem - potrzebny, by przy wycofaniu wstawic pakiet z powrotem
+                    # na dokladnie to samo miejsce w liscie, a nie np. na jej koniec. W wielu miejscach
+                    # kodu (getPacketsAddressedTo, getOneTokenPackets...) sortowanie po tokensAmount jest
+                    # stabilne - przy remisie decyduje wzgledna kolejnosc w self.packets, wiec jakakolwiek
+                    # zmiana tej kolejnosci (nawet bez zmiany ZBIORU pakietow) zmienia wynik symulacji
+                    removedIndex = self.packets.index(removablePacket)
                     self.removePacket(removablePacket)
+                    evictedPackets.append((removedIndex, removablePacket))
 
         if packetLength > self.getAvailableMemory(currentTime):
-            return  # nawet po probie zwolnienia miejsca pakiet sie nie miesci - zostaje utracony
+            return False, evictedPackets  # nawet po probie zwolnienia miejsca pakiet sie nie miesci - zostaje utracony
 
         packet.availableFrom = currentTime
         self.packets.append(packet)
+        return True, evictedPackets
 
 
     #przenosi z self.scheduledPackets do self.packets te wlasne wiadomosci urzadzenia, ktore wlasnie staly
