@@ -333,9 +333,30 @@ class Simulation:
         return True
 
 
+    #jak device.getCoordinatesAfterTime(elapsedTime), ale pamieta juz policzone wyniki w cache (slowniku
+    #przekazanym przez wywolujacego, klucz: (adres urzadzenia, elapsedTime)). Uzywane wylacznie w
+    #getSortedContactMoments: tam ten sam advertiser jest sprawdzany w tej samej chwili wzgledem wielu
+    #roznych scannerow, wiec bez cache jego pozycja byla liczona od nowa (N-1) razy z identycznym wynikiem.
+    #Wynik jest dokladnie taki sam jak bez cache - to tylko unikniecie powtarzania identycznych obliczen
+    def _cachedCoordinatesAfterTime(self, device, elapsedTime, cache):
+        key = (device.address, elapsedTime)
+        coordinates = cache.get(key)
+        if coordinates is None:
+            coordinates = device.getCoordinatesAfterTime(elapsedTime)
+            cache[key] = coordinates
+        return coordinates
+
+
     def getSortedContactMoments(self, timeStart, timeEnd):
         contactMoments = []
         stepSeconds = (timeEnd - timeStart) / 1000.0
+        # OPTYMALIZACJA (bez wplywu na wynik): dla ustalonego advertisera sekwencja chwil rozgloszenia
+        # zalezy tylko od niego (nie od scannera), wiec jego pozycja w danej chwili byla dotychczas liczona
+        # od nowa dla kazdego z (N-1) mozliwych scannerow, zawsze z identycznym wynikiem. Ten slownik
+        # pamieta juz policzone pozycje na caly czas trwania tej funkcji (jeden krok symulacji) - patrz
+        # _cachedCoordinatesAfterTime. Tworzony od nowa przy kazdym wywolaniu, zeby nie trzymac nieaktualnych
+        # pozycji miedzy krokami (devices przemieszczaja sie miedzy wywolaniami przez moveAll)
+        positionCache = {}
         for advertiser in self.devices.values():  # advertiser
             for scanner in self.devices.values():  # scanner
                 if advertiser is scanner:
@@ -364,9 +385,14 @@ class Simulation:
                     if scanner.isTimeInScanningWindows(
                             advertisementTime):  # ta funkcja w device sprawdza, czy trafilismy na moment, kiedy trwa skanowanie
 
-                        if self.areDevicesInRangeAfterTime(advertiser, scanner, advertisementTime - timeStart):
-                            # distanceWhenAdvertisement jest dodawany po to, zeby posortowac po nim rosnaco i przyjmuje, ze jesli dwa urzadzenia maja advertisement w tym samym momencie, to wygrywa ten blizej
-                            distanceWhenAdvertisement = self.calculateDistanceBetweenDevicesAfterTime(advertiser, scanner, advertisementTime - timeStart)
+                        elapsedTime = advertisementTime - timeStart
+                        advertiserCoordinates = self._cachedCoordinatesAfterTime(advertiser, elapsedTime, positionCache)
+                        scannerCoordinates = self._cachedCoordinatesAfterTime(scanner, elapsedTime, positionCache)
+                        distanceWhenAdvertisement = math.hypot(scannerCoordinates[0] - advertiserCoordinates[0],
+                                                                scannerCoordinates[1] - advertiserCoordinates[1])
+
+                        # distanceWhenAdvertisement jest dodawany po to, zeby posortowac po nim rosnaco i przyjmuje, ze jesli dwa urzadzenia maja advertisement w tym samym momencie, to wygrywa ten blizej
+                        if distanceWhenAdvertisement <= radioRange:
                             contactMoments.append((advertisementTime, distanceWhenAdvertisement, advertiser, scanner))
 
                     advertisementTime += advertiser.advertisingInterval

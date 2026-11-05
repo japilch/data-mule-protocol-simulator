@@ -139,6 +139,39 @@ class Device:
                 self.routePoints[self.verticeNumber][1] + yVector * self.edgePosition]
 
 
+    #to samo, co move(time) + getCoordinates(), ale NIE zmienia stanu urzadzenia (nie dotyka
+    #verticeNumber/edgePosition) - liczy tylko, gdzie urzadzenie BYLOBY po danym czasie. Uzywane tam,
+    #gdzie trzeba "podpytac" o wiele hipotetycznych pozycji w czasie bez faktycznego przesuwania
+    #urzadzenia (patrz Simulation.getSortedContactMoments)
+    def getCoordinatesAfterTime(self, elapsedTime):
+        reachableDistance = self.speed * elapsedTime / 1000.0
+        verticeNumber = self.verticeNumber
+        edgePosition = self.edgePosition
+
+        while reachableDistance > 0:
+            nextVerticeNumber = (verticeNumber + 1) % len(self.routePoints)
+            p1 = self.routePoints[verticeNumber]
+            p2 = self.routePoints[nextVerticeNumber]
+
+            edgeLength = math.sqrt(pow((p2[0] - p1[0]), 2) + pow((p2[1] - p1[1]), 2))
+
+            distanceLeftOnEdge = edgeLength * (1.0 - edgePosition)
+
+            if reachableDistance >= distanceLeftOnEdge:
+                reachableDistance -= distanceLeftOnEdge
+                verticeNumber = nextVerticeNumber
+                edgePosition = 0.0
+            else:
+                edgePosition = edgePosition + (reachableDistance / edgeLength) if edgeLength > 0 else 0
+                reachableDistance = 0
+
+        nextVerticeNumber = (verticeNumber + 1) % len(self.routePoints)
+        xVector = self.routePoints[nextVerticeNumber][0] - self.routePoints[verticeNumber][0]
+        yVector = self.routePoints[nextVerticeNumber][1] - self.routePoints[verticeNumber][1]
+        return [self.routePoints[verticeNumber][0] + xVector * edgePosition,
+                self.routePoints[verticeNumber][1] + yVector * edgePosition]
+
+
     def print(self):
         for variable, value in vars(self).items():
             print(f"{variable} = {value}")
