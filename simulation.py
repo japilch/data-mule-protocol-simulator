@@ -253,7 +253,14 @@ class Simulation:
             for packet in deliveredPackets[:packetsPerDevice]:
                 if not packet.isRecipientGroup and not packet.isAcknowledgementCarrier():
                     self.acknowledgePacket(device, packet.senderAddress, packet.ID, currentTime)
-                device.removePacket(packet)
+
+                # acknowledgePacket moglo (robiac miejsce na nowy nosnik potwierdzenia) eksmitowac pakiet
+                # niskopriorytetowy z device.packets - w tym mozliwe, ze wlasnie TEN packet (albo inny,
+                # wciaz czekajacy dalej w tej samej partii deliveredPackets). Wiadomosc i tak zostala juz
+                # dostarczona (trafila do deliveredPackets), wiec nadal odnotowujemy jej odebranie - po
+                # prostu nie usuwamy jej drugi raz, jesli juz jej tam nie ma
+                if packet in device.packets:
+                    device.removePacket(packet)
                 device.recordReceived(packet.senderAddress, packet.ID)
 
 
