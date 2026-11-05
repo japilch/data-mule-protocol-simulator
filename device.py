@@ -36,6 +36,7 @@ class Device:
                  receivedRegisterSize=250,
                  lowPriorityTokensThreshold=2,
                  singleAdvertisingConsumption=0.2,  # w mikroamperogodzinach, koszt jednego (punktowego) rozgloszenia
+                 losesEnergy=True,  # czy urzadzenie moze wyczerpac baterie (patrz hasRunOutOfEnergy)
                  ):
         self.address = address
         self.groupAddress = groupAddress
@@ -60,10 +61,15 @@ class Device:
         self.verticeNumber = verticeNumber
         self.edgePosition = edgePosition
         self.singleAdvertisingConsumption = singleAdvertisingConsumption
+        self.losesEnergy = losesEnergy
         self.busyUntil = -1
 
         # zuzycie energii skumulowane od t=0 symulacji, w mikroamperogodzinach
         self.consumedPower = 0.0
+
+        # ostatni moment (ms), do ktorego koszt bazowy (skanowanie/rozglaszanie/radio wylaczone) zostal
+        # doliczony do consumedPower - patrz Simulation._accrueBaselineEnergy
+        self.lastEnergyUpdateTime = 0
 
         # miejsce zajete przez pakiety, ktore beda przeslane w trakcie trwajacej wymiany,
         # a ktorych symulator nie musi fizycznie trzymac w self.packets (patrz consumeMemory/freeMemory)
@@ -95,6 +101,13 @@ class Device:
         # potwierdzen) - para (self.address, ID) musi pozostac unikalna, wiec addDevicesFromFile ustawia to
         # pole na pierwsza wolna wartosc po wczytaniu wiadomosci z pliku
         self.nextPacketID = 1
+
+    #urzadzenie z losesEnergy=False (domyslnie) ma efektywnie nieograniczona baterie - nigdy nie uznaje
+    #sie za wyczerpane, mimo ze consumedPower rosnie normalnie. Dla losesEnergy=True wyczerpanie to
+    #consumedPower >= batteryCapacity. Samo wyczerpanie nic jeszcze nie robi - to Simulation
+    #(shutDownDevicesWithoutEnergy) decyduje, czy wyczerpane urzadzenie przestaje sie komunikowac
+    def hasRunOutOfEnergy(self):
+        return self.losesEnergy and self.consumedPower >= self.batteryCapacity
 
     #moves device to a place it should be after time provided in miliseconds, can hop thorugh multiple waypoints
     def move(self, time):

@@ -17,7 +17,8 @@ class Simulation:
                  packetLengthLimit=4096,
                  lastMetDevicesSize=250,
                  lastMetGroupsSize=500,
-                 receivedRegisterSize=250):
+                 receivedRegisterSize=250,
+                 shutDownDevicesWithoutEnergy=False):
         #each device is stored under its address, name also can be a good option
         self.devices = {}
         # these variables are meant to be stored in config file in te future
@@ -28,6 +29,13 @@ class Simulation:
         #dozwolonych pakietow w ogole wystarczy, i usuwaj tylko wtedy (unika bezcelowej straty danych,
         #gdy przychodzacy pakiet i tak by nie zmiescil). False - usuwaj "na slepo", bez tego sprawdzenia
         self.checkEvictionFeasibilityBeforeRemoving = checkEvictionFeasibilityBeforeRemoving
+
+        #czy urzadzenie, ktoremu zabraknie energii (Device.hasRunOutOfEnergy - wymaga losesEnergy=True
+        #na tym urzadzeniu), ma sie "wylaczyc": przestac podejmowac jakakolwiek komunikacje (patrz
+        #exchangeMessages, updateEnergyMetrics), choc wciaz sie przemieszcza (patrz moveAll - w ogole tego
+        #nie dotyka, bo zakladamy, ze urzadzenia jezdza na pojazdach). Domyslnie False - bateria nie jest
+        #w ogole brana pod uwage, zachowanie identyczne jak przed wprowadzeniem tej flagi
+        self.shutDownDevicesWithoutEnergy = shutDownDevicesWithoutEnergy
 
         #MTU - maksymalny rozmiar kazdego pakietu wysylanego w eterze, w tym pakietow informacyjnych
         #(oferta/zadanie/info) - patrz capRecordsToMtu/capRecordCountToMtu. Dla pakietu z wiadomoscia
@@ -125,6 +133,7 @@ class Simulation:
                 lastMetDevicesSize=self.lastMetDevicesSize,
                 lastMetGroupsSize=self.lastMetGroupsSize,
                 receivedRegisterSize=self.receivedRegisterSize,
+                losesEnergy=deviceData.get('losesEnergy', True),
             )
 
             ID = 1
@@ -364,21 +373,37 @@ class Simulation:
         receiver.consumedPower += durationSeconds * receiver.receivingPowerConsumption
 
 
-    #dodaje do consumedPower kazdego urzadzenia koszt skanowania, rozglaszania i wylaczonego radia za
-    #caly stepDuration (niezaleznie od tego, czy w tym czasie doszlo do aktywnego kontaktu - patrz rozmowa
-    #o "granicach tur": blad z tego tytulu jest znikomy, bo kontakt trwa zwykle ulamek sekundy, a krok caly step).
-    #Wywolywana raz na krok symulacji z application.py
-    def updateEnergyMetrics(self, stepDuration):
-        stepSeconds = stepDuration / 1000.0
+    #dolicza do consumedPower danego urzadzenia koszt skanowania, rozglaszania i wylaczonego radia za czas,
+    #jaki uplynal od jego lastEnergyUpdateTime do currentTime (nie caly krok na raz) - dzieki temu moze byc
+    #wywolywana wielokrotnie w trakcie jednego kroku (patrz exchangeMessages, ktore wywoluje to dla kazdego
+    #kontaktu, zanim sprawdzi hasRunOutOfEnergy), a koszt bazowy jest wtedy na biezaco uwzgledniany w kazdym
+    #momencie kontaktu, a nie tylko na koncu/poczatku calego kroku. Bezpieczna do wielokrotnego wywolania -
+    #kazde wywolanie dolicza tylko przyrost od ostatniego razu. Urzadzenie juz wylaczone (patrz
+    #shutDownDevicesWithoutEnergy) ma radio calkowicie wygaszone - nie nalicza nic dalej
+    def _accrueBaselineEnergy(self, device, currentTime):
+        elapsedSeconds = (currentTime - device.lastEnergyUpdateTime) / 1000.0
+        device.lastEnergyUpdateTime = currentTime
+        if elapsedSeconds <= 0:
+            return
+        if self.shutDownDevicesWithoutEnergy and device.hasRunOutOfEnergy():
+            return
+
+        scanFraction = device.scanDuration / device.scanInterval
+
+        scanCost = scanFraction * elapsedSeconds * device.receivingPowerConsumption
+        advertisementCount = elapsedSeconds / (device.advertisingInterval / 1000.0)
+        advertisingCost = advertisementCount * device.singleAdvertisingConsumption
+        radioOffCost = (1.0 - scanFraction) * elapsedSeconds * device.radioOffPowerConsumption
+
+        device.consumedPower += scanCost + advertisingCost + radioOffCost
+
+
+    #dolicza koszt bazowy (patrz _accrueBaselineEnergy) kazdemu urzadzeniu do currentTime - "siec
+    #bezpieczenstwa" wywolywana raz na krok symulacji z application.py, zeby nadrobic urzadzenia, ktore
+    #w tym kroku nie mialy zadnego kontaktu (i tak nie zostaly jeszcze doliczone przez exchangeMessages)
+    def updateEnergyMetrics(self, currentTime):
         for device in self.devices.values():
-            scanFraction = device.scanDuration / device.scanInterval
-
-            scanCost = scanFraction * stepSeconds * device.receivingPowerConsumption
-            advertisementCount = stepSeconds / (device.advertisingInterval / 1000.0)
-            advertisingCost = advertisementCount * device.singleAdvertisingConsumption
-            radioOffCost = (1.0 - scanFraction) * stepSeconds * device.radioOffPowerConsumption
-
-            device.consumedPower += scanCost + advertisingCost + radioOffCost
+            self._accrueBaselineEnergy(device, currentTime)
 
 
     #zwraca {adres urzadzenia: consumedPower} dla wszystkich urzadzen - zuzycie energii skumulowane od t=0, w uAh
@@ -416,6 +441,16 @@ class Simulation:
             return 0.0
         average = sum(costs) / len(costs)
         return sum((cost - average) ** 2 for cost in costs) / len(costs)
+
+
+    #odsetek (0.0-1.0) urzadzen, ktore juz wyczerpaly baterie (Device.hasRunOutOfEnergy). Sama wartosc ma
+    #sens tylko, gdy shutDownDevicesWithoutEnergy=True - inaczej wyczerpanie baterii nie ma zadnych
+    #konsekwencji (patrz metrics.py, ktore z tego powodu wypisuje ta metryke tylko wtedy warunkowo)
+    def getDeadDeviceRatio(self):
+        if not self.devices:
+            return 0.0
+        deadCount = sum(1 for device in self.devices.values() if device.hasRunOutOfEnergy())
+        return deadCount / len(self.devices)
 
 
     #liczba wiadomosci indywidualnych, ktore sa juz dostepne (availableFrom <= currentTime) - mianownik
@@ -860,6 +895,18 @@ class Simulation:
                                                protectedAddress=scanner.address, protectedGroupAddress=scanner.groupAddress)
             scanner.admitScheduledMessages(timeContactStarted, self.checkEvictionFeasibilityBeforeRemoving,
                                             protectedAddress=advertiser.address, protectedGroupAddress=advertiser.groupAddress)
+
+            # koszt bazowy (skanowanie/rozglaszanie/radio wylaczone) musi byc doliczony do TEGO kontaktu,
+            # zanim sprawdzimy hasRunOutOfEnergy - inaczej sprawdzenie korzystaloby ze stanu energii z
+            # konca poprzedniego kroku, a nie z aktualnego momentu (patrz _accrueBaselineEnergy)
+            self._accrueBaselineEnergy(advertiser, timeContactStarted)
+            self._accrueBaselineEnergy(scanner, timeContactStarted)
+
+            # jesli flaga jest wlaczona, a ktoremukolwiek z urzadzen zabraklo energii, to w ogole nie moze
+            # sie komunikowac - pomijamy caly kontakt (ruch urzadzenia, patrz moveAll, nie jest tym dotkniety)
+            if self.shutDownDevicesWithoutEnergy and (advertiser.hasRunOutOfEnergy() or scanner.hasRunOutOfEnergy()):
+                self.cleanupAfterCommunication(timeContactStarted, [advertiser, scanner])
+                continue
 
             currentTime = timeContactStarted  # przechowuje czas biezacy w procesie przesylania
             # pakiet inicjujacy: 6 bajtow (address+groupAddress) wysyla advertiser, potem 6 bajtow odpowiada scanner

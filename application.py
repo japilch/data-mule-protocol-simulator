@@ -10,7 +10,7 @@ stepsCount = 1440
 packetsReceivedPerStep = 5  # ile pakietow kazde urzadzenie odbiera (i potwierdza) w jednym kroku
 metricsEveryStep = 10  # co ile krokow wypisywac metryki
 
-printMetricsCsvHeader()
+printMetricsCsvHeader(simulation)
 
 currentTime = 0
 for step in range(1, stepsCount):
@@ -18,7 +18,7 @@ for step in range(1, stepsCount):
     simulation.exchangeMessages(currentTime, stepDuration)
     currentTime += stepDuration
     simulation.receiveAndAcknowledge(currentTime, packetsReceivedPerStep)
-    simulation.updateEnergyMetrics(stepDuration)
+    simulation.updateEnergyMetrics(currentTime)
     simulation.moveAll(stepDuration)
 
     if step % metricsEveryStep == 0:

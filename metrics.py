@@ -28,28 +28,36 @@ def printFinalIndividualDeliveryTime(simulation):
     print(f"sredni czas dostarczenia wiadomosci indywidualnych: {simulation.getAverageIndividualDeliveryTime()/1000:.2f} s")
 
 
-#naglowek wiersza CSV wypisywanego przez printMetricsCsvRow - do wypisania raz, przed pierwszym wierszem
-def printMetricsCsvHeader():
-    print("czas [min];wspolczynnik dostarczenia indywidualnego;wspolczynnik potwierdzonego dostarczenia indywidualnego;"
-          "sredni czas w sieci indywidualny;wariancja czasu w sieci indywidualnego;srednia zajetosc pamieci;"
-          "wariancja zajetosci pamieci;odsetek urzadzen zajetych w ponad 90%;wspolczynnik dostarczenia grupowego;"
-          "sredni zasieg grupowy;wariancja zasiegu grupowego;srednie zuzycie energii na komunikacje;"
-          "wariancja zuzycia energii na komunikacje")
+#naglowek wiersza CSV wypisywanego przez printMetricsCsvRow - do wypisania raz, przed pierwszym wierszem.
+#Kolumna "odsetek urzadzen bez energii" pojawia sie tylko, gdy symulacja ma shutDownDevicesWithoutEnergy=True -
+#przy False wyczerpanie baterii nie ma zadnych konsekwencji, wiec ta wartosc byłaby pozbawiona sensu
+def printMetricsCsvHeader(simulation):
+    header = ("czas [min];wspolczynnik dostarczenia indywidualnego;wspolczynnik potwierdzonego dostarczenia indywidualnego;"
+              "sredni czas w sieci indywidualny;wariancja czasu w sieci indywidualnego;srednia zajetosc pamieci;"
+              "wariancja zajetosci pamieci;odsetek urzadzen zajetych w ponad 90%;wspolczynnik dostarczenia grupowego;"
+              "sredni zasieg grupowy;wariancja zasiegu grupowego;srednie zuzycie energii na komunikacje;"
+              "wariancja zuzycia energii na komunikacje")
+    if simulation.shutDownDevicesWithoutEnergy:
+        header += ";odsetek urzadzen bez energii"
+    print(header)
 
 
 #jeden wiersz CSV (separator ';', zgodnie z printMetricsCsvHeader) ze wszystkimi metrykami dostarczania
 #i pamieci na dany moment - do wygodnego importu do Excela
 def printMetricsCsvRow(simulation, currentTime):
-    print(f"{currentTime/60000:g};"
-          f"{simulation.getIndividualDeliveryRatio(currentTime):.4f};"
-          f"{simulation.getIndividualConfirmedDeliveryRatio(currentTime):.4f};"
-          f"{simulation.getAverageIndividualTimeInNetwork(currentTime)/1000:.2f};"
-          f"{simulation.getIndividualTimeInNetworkVariance(currentTime)/1_000_000:.2f};"
-          f"{simulation.getAverageMemoryUsage(currentTime):.2%};"
-          f"{simulation.getMemoryUsageVariance(currentTime):.6f};"
-          f"{simulation.getHighMemoryUsageDeviceRatio(currentTime):.2%};"
-          f"{simulation.getGroupDeliveryRatio(currentTime):.4f};"
-          f"{simulation.getAverageGroupReachRatio(currentTime):.2%};"
-          f"{simulation.getGroupReachRatioVariance(currentTime):.6f};"
-          f"{simulation.getAverageCommunicationEnergyCost(currentTime):.4f};"
-          f"{simulation.getCommunicationEnergyCostVariance(currentTime):.6f}")
+    row = (f"{currentTime/60000:g};"
+           f"{simulation.getIndividualDeliveryRatio(currentTime):.4f};"
+           f"{simulation.getIndividualConfirmedDeliveryRatio(currentTime):.4f};"
+           f"{simulation.getAverageIndividualTimeInNetwork(currentTime)/1000:.2f};"
+           f"{simulation.getIndividualTimeInNetworkVariance(currentTime)/1_000_000:.2f};"
+           f"{simulation.getAverageMemoryUsage(currentTime):.2%};"
+           f"{simulation.getMemoryUsageVariance(currentTime):.6f};"
+           f"{simulation.getHighMemoryUsageDeviceRatio(currentTime):.2%};"
+           f"{simulation.getGroupDeliveryRatio(currentTime):.4f};"
+           f"{simulation.getAverageGroupReachRatio(currentTime):.2%};"
+           f"{simulation.getGroupReachRatioVariance(currentTime):.6f};"
+           f"{simulation.getAverageCommunicationEnergyCost(currentTime):.4f};"
+           f"{simulation.getCommunicationEnergyCostVariance(currentTime):.6f}")
+    if simulation.shutDownDevicesWithoutEnergy:
+        row += f";{simulation.getDeadDeviceRatio():.2%}"
+    print(row)
