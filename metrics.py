@@ -25,7 +25,7 @@ def printMemoryMetrics(simulation, currentTime):
 def printMetricsCsvHeader():
     print("czas [min];wspolczynnik dostarczenia;wspolczynnik potwierdzonego dostarczenia;"
           "sredni czas przebywania w sieci;srednia zajetosc pamieci;wariancja zajetosci pamieci;"
-          "odsetek urzadzen zajetych w ponad 90%")
+          "odsetek urzadzen zajetych w ponad 90%;wspolczynnik dostarczenia grupowego;sredni zasieg grupowy")
 
 
 #jeden wiersz CSV (separator ';', zgodnie z printMetricsCsvHeader) ze wszystkimi metrykami dostarczania
@@ -37,4 +37,6 @@ def printMetricsCsvRow(simulation, currentTime):
           f"{simulation.getAverageTimeInNetwork()/1000:.2f};"
           f"{simulation.getAverageMemoryUsage(currentTime):.2%};"
           f"{simulation.getMemoryUsageVariance(currentTime):.6f};"
-          f"{simulation.getHighMemoryUsageDeviceRatio(currentTime):.2%}")
+          f"{simulation.getHighMemoryUsageDeviceRatio(currentTime):.2%};"
+          f"{simulation.getGroupDeliveryRatio(currentTime):.4f};"
+          f"{simulation.getAverageGroupReachRatio(currentTime):.2%}")

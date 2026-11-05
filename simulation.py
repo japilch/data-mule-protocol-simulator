@@ -46,6 +46,14 @@ class Simulation:
         self._deliveredAt = {}  # {(senderAddress, ID): currentTime pierwszego dostarczenia do adresata}
         self._acknowledgedAt = {}  # {(senderAddress, ID): currentTime pierwszego dotarcia potwierdzenia do nadawcy}
 
+        # dane do metryk dostarczania wiadomosci grupowych (patrz cleanupAfterCommunication,
+        # getGroupDeliveryRatio, getAverageGroupReachRatio)
+        self._groupMessageAvailableFrom = {}  # {(senderAddress, ID): availableFrom} dla kazdej wiadomosci grupowej
+        self._groupMessageTargetGroup = {}  # {(senderAddress, ID): groupAddress}, do ktorej wiadomosc jest adresowana
+        self._groupMessageReceivedBy = {}  # {(senderAddress, ID): set adresow czlonkow grupy, ktorzy ja juz odebrali}
+        self._groupMessageDeliveredToAllAt = {}  # {(senderAddress, ID): currentTime pierwszego dostarczenia do CALEJ grupy}
+        self._groupMemberCountCache = {}  # {groupAddress: liczba urzadzen z tym groupAddress} - self.devices sie nie zmienia
+
 
     def printDevices(self):
         for ID, device in self.devices.items():
@@ -125,10 +133,15 @@ class Simulation:
                 ID += 1
             device.nextPacketID = ID  # pierwsze wolne ID dla pakietow tworzonych pozniej przez to urzadzenie
 
-            # rejestrujemy "pierwsze wersje" wiadomosci indywidualnych na potrzeby metryk dostarczania
+            # rejestrujemy "pierwsze wersje" wiadomosci (indywidualnych i grupowych) na potrzeby metryk
+            # dostarczania. Liczby czlonkow grup NIE liczymy tutaj - w tym miejscu petli self.devices
+            # moze jeszcze nie zawierac wszystkich urzadzen (patrz _countGroupMembers, liczone leniwie)
             for packet in ownMessages:
                 if not packet.isRecipientGroup:
                     self._messageAvailableFrom[(packet.senderAddress, packet.ID)] = packet.availableFrom
+                else:
+                    self._groupMessageAvailableFrom[(packet.senderAddress, packet.ID)] = packet.availableFrom
+                    self._groupMessageTargetGroup[(packet.senderAddress, packet.ID)] = packet.recipientAddress
 
             # wlasne wiadomosci urzadzenia nie trafiaja od razu do packets (to omijaloby limit pamieci -
             # patrz admitScheduledMessages) - czekaja w scheduledPackets do swojego availableFrom
@@ -187,6 +200,17 @@ class Simulation:
                 if (not packet.isRecipientGroup and packet.recipientAddress == device.address
                         and packet.senderAddress != device.address and not packet.isAcknowledgementCarrier()):
                     self._deliveredAt.setdefault((packet.senderAddress, packet.ID), currentTime)
+
+                # dostarczenie pakietu grupowego do pojedynczego czlonka grupy (nadawca sam juz je posiada,
+                # wiec go nie liczymy). Gdy to byl ostatni brakujacy czlonek, odnotowujemy dostarczenie do CALEJ grupy
+                if (packet.isRecipientGroup and packet.recipientAddress == device.groupAddress
+                        and packet.senderAddress != device.address):
+                    key = (packet.senderAddress, packet.ID)
+                    receivedBy = self._groupMessageReceivedBy.setdefault(key, set())
+                    if device.address not in receivedBy:
+                        receivedBy.add(device.address)
+                        if len(receivedBy) >= self._countGroupMessageTargets(packet.senderAddress, packet.recipientAddress):
+                            self._groupMessageDeliveredToAllAt.setdefault(key, currentTime)
 
             packetToKeep = {}
             for packet in availablePackets:
@@ -392,6 +416,62 @@ class Simulation:
             return 0.0
         totalTime = sum(deliveredTime - self._messageAvailableFrom[key] for key, deliveredTime in self._deliveredAt.items())
         return totalTime / len(self._deliveredAt)
+
+
+    #liczba urzadzen z danym groupAddress - cache, bo self.devices sie nie zmienia po addDevicesFromFile
+    def _countGroupMembers(self, groupAddress):
+        if groupAddress not in self._groupMemberCountCache:
+            self._groupMemberCountCache[groupAddress] = sum(
+                1 for device in self.devices.values() if device.groupAddress == groupAddress)
+        return self._groupMemberCountCache[groupAddress]
+
+
+    #liczba czlonkow grupy groupAddress, do ktorych senderAddress faktycznie musi dostarczyc wiadomosc -
+    #bez samego nadawcy, jesli jest czlonkiem tej grupy (on juz posiada to, co sam wyslal)
+    def _countGroupMessageTargets(self, senderAddress, groupAddress):
+        total = self._countGroupMembers(groupAddress)
+        senderDevice = self.devices.get(senderAddress)
+        if senderDevice is not None and senderDevice.groupAddress == groupAddress:
+            total -= 1
+        return total
+
+
+    #liczba wiadomosci grupowych, ktore sa juz dostepne (availableFrom <= currentTime) - mianownik
+    #getGroupDeliveryRatio i podstawa getAverageGroupReachRatio
+    def _countAvailableGroupMessages(self, currentTime):
+        return sum(1 for availableFrom in self._groupMessageAvailableFrom.values() if availableFrom <= currentTime)
+
+
+    #(liczba pakietow grupowych, ktore dotarly do WSZYSTKICH czlonkow swojej grupy) / (liczba pakietow
+    #grupowych, ktore sa juz dostepne). Analogicznie do getDeliveryRatio, ale caly pakiet liczy sie jako
+    #dostarczony tylko wtedy, gdy dotarl do kazdego adresata z grupy, nie tylko jednego
+    def getGroupDeliveryRatio(self, currentTime):
+        availableCount = self._countAvailableGroupMessages(currentTime)
+        if availableCount == 0:
+            return 0.0
+        return len(self._groupMessageDeliveredToAllAt) / availableCount
+
+
+    #dla kazdego juz dostepnego pakietu grupowego liczy procent czlonkow jego grupy (0.0-1.0), do ktorych
+    #dotychczas dotarl, a nastepnie zwraca srednia z tych wartosci po wszystkich takich pakietach
+    def getAverageGroupReachRatio(self, currentTime):
+        reachRatios = []
+        for key, availableFrom in self._groupMessageAvailableFrom.items():
+            if availableFrom > currentTime:
+                continue
+
+            senderAddress, _ = key
+            targetCount = self._countGroupMessageTargets(senderAddress, self._groupMessageTargetGroup[key])
+            if targetCount == 0:
+                reachRatios.append(1.0)  # nie ma adresatow poza nadawca - formalnie w pelni dostarczone
+                continue
+
+            reachedCount = len(self._groupMessageReceivedBy.get(key, ()))
+            reachRatios.append(reachedCount / targetCount)
+
+        if not reachRatios:
+            return 0.0
+        return sum(reachRatios) / len(reachRatios)
 
 
     #zajetosc pamieci (0.0-1.0) kazdego urzadzenia w chwili currentTime: (pojemnosc - wolna pamiec) / pojemnosc.
