@@ -410,20 +410,36 @@ class Simulation:
         return len(self._acknowledgedAt) / availableCount
 
 
-    #sredni czas (w ms), jaki kazda juz dostepna wiadomosc indywidualna spedzila dotychczas w sieci: od
-    #momentu gdy stala sie dostepna (availableFrom) do jej pierwszego dostarczenia (jesli juz dostarczona)
-    #albo do currentTime (jesli jeszcze nie - czas wciaz rosnie). W przeciwienstwie do
-    #getAverageIndividualDeliveryTime liczy WSZYSTKIE juz dostepne wiadomosci, nie tylko dostarczone -
-    #ma wiec sens liczony na biezaco, w trakcie trwania symulacji
-    def getAverageIndividualTimeInNetwork(self, currentTime):
-        durations = [
+    #czas (w ms), jaki kazda juz dostepna wiadomosc indywidualna spedzila dotychczas w sieci: od momentu
+    #gdy stala sie dostepna (availableFrom) do jej pierwszego dostarczenia (jesli juz dostarczona) albo do
+    #currentTime (jesli jeszcze nie - czas wciaz rosnie) - patrz getAverageIndividualTimeInNetwork/
+    #getIndividualTimeInNetworkVariance
+    def _individualTimeInNetworkDurations(self, currentTime):
+        return [
             self._deliveredAt.get(key, currentTime) - availableFrom
             for key, availableFrom in self._messageAvailableFrom.items()
             if availableFrom <= currentTime
         ]
+
+
+    #sredni czas (w ms), jaki kazda juz dostepna wiadomosc indywidualna spedzila dotychczas w sieci.
+    #W przeciwienstwie do getAverageIndividualDeliveryTime liczy WSZYSTKIE juz dostepne wiadomosci, nie
+    #tylko dostarczone - ma wiec sens liczony na biezaco, w trakcie trwania symulacji
+    def getAverageIndividualTimeInNetwork(self, currentTime):
+        durations = self._individualTimeInNetworkDurations(currentTime)
         if not durations:
             return 0.0
         return sum(durations) / len(durations)
+
+
+    #wariancja czasu w sieci (patrz getAverageIndividualTimeInNetwork) po wszystkich juz dostepnych
+    #wiadomosciach indywidualnych (populacyjna - liczona po wszystkich, nie po probie)
+    def getIndividualTimeInNetworkVariance(self, currentTime):
+        durations = self._individualTimeInNetworkDurations(currentTime)
+        if not durations:
+            return 0.0
+        average = sum(durations) / len(durations)
+        return sum((duration - average) ** 2 for duration in durations) / len(durations)
 
 
     #sredni czas (w ms), jaki zajelo dostarczenie wiadomosci indywidualnej - od momentu gdy stala sie
@@ -471,9 +487,9 @@ class Simulation:
         return len(self._groupMessageDeliveredToAllAt) / availableCount
 
 
-    #dla kazdego juz dostepnego pakietu grupowego liczy procent czlonkow jego grupy (0.0-1.0), do ktorych
-    #dotychczas dotarl, a nastepnie zwraca srednia z tych wartosci po wszystkich takich pakietach
-    def getAverageGroupReachRatio(self, currentTime):
+    #dla kazdego juz dostepnego pakietu grupowego procent czlonkow jego grupy (0.0-1.0), do ktorych
+    #dotychczas dotarl - patrz getAverageGroupReachRatio/getGroupReachRatioVariance
+    def _groupReachRatios(self, currentTime):
         reachRatios = []
         for key, availableFrom in self._groupMessageAvailableFrom.items():
             if availableFrom > currentTime:
@@ -487,10 +503,26 @@ class Simulation:
 
             reachedCount = len(self._groupMessageReceivedBy.get(key, ()))
             reachRatios.append(reachedCount / targetCount)
+        return reachRatios
 
+
+    #dla kazdego juz dostepnego pakietu grupowego liczy procent czlonkow jego grupy (0.0-1.0), do ktorych
+    #dotychczas dotarl, a nastepnie zwraca srednia z tych wartosci po wszystkich takich pakietach
+    def getAverageGroupReachRatio(self, currentTime):
+        reachRatios = self._groupReachRatios(currentTime)
         if not reachRatios:
             return 0.0
         return sum(reachRatios) / len(reachRatios)
+
+
+    #wariancja procentu czlonkow grupy osiagnietego przez pakiet (patrz getAverageGroupReachRatio) po
+    #wszystkich juz dostepnych pakietach grupowych (populacyjna - liczona po wszystkich, nie po probie)
+    def getGroupReachRatioVariance(self, currentTime):
+        reachRatios = self._groupReachRatios(currentTime)
+        if not reachRatios:
+            return 0.0
+        average = sum(reachRatios) / len(reachRatios)
+        return sum((ratio - average) ** 2 for ratio in reachRatios) / len(reachRatios)
 
 
     #zajetosc pamieci (0.0-1.0) kazdego urzadzenia w chwili currentTime: (pojemnosc - wolna pamiec) / pojemnosc.

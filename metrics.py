@@ -31,8 +31,9 @@ def printFinalIndividualDeliveryTime(simulation):
 #naglowek wiersza CSV wypisywanego przez printMetricsCsvRow - do wypisania raz, przed pierwszym wierszem
 def printMetricsCsvHeader():
     print("czas [min];wspolczynnik dostarczenia indywidualnego;wspolczynnik potwierdzonego dostarczenia indywidualnego;"
-          "sredni czas w sieci indywidualny;srednia zajetosc pamieci;wariancja zajetosci pamieci;"
-          "odsetek urzadzen zajetych w ponad 90%;wspolczynnik dostarczenia grupowego;sredni zasieg grupowy")
+          "sredni czas w sieci indywidualny;wariancja czasu w sieci indywidualnego;srednia zajetosc pamieci;"
+          "wariancja zajetosci pamieci;odsetek urzadzen zajetych w ponad 90%;wspolczynnik dostarczenia grupowego;"
+          "sredni zasieg grupowy;wariancja zasiegu grupowego")
 
 
 #jeden wiersz CSV (separator ';', zgodnie z printMetricsCsvHeader) ze wszystkimi metrykami dostarczania
@@ -42,8 +43,10 @@ def printMetricsCsvRow(simulation, currentTime):
           f"{simulation.getIndividualDeliveryRatio(currentTime):.4f};"
           f"{simulation.getIndividualConfirmedDeliveryRatio(currentTime):.4f};"
           f"{simulation.getAverageIndividualTimeInNetwork(currentTime)/1000:.2f};"
+          f"{simulation.getIndividualTimeInNetworkVariance(currentTime)/1_000_000:.2f};"
           f"{simulation.getAverageMemoryUsage(currentTime):.2%};"
           f"{simulation.getMemoryUsageVariance(currentTime):.6f};"
           f"{simulation.getHighMemoryUsageDeviceRatio(currentTime):.2%};"
           f"{simulation.getGroupDeliveryRatio(currentTime):.4f};"
-          f"{simulation.getAverageGroupReachRatio(currentTime):.2%}")
+          f"{simulation.getAverageGroupReachRatio(currentTime):.2%};"
+          f"{simulation.getGroupReachRatioVariance(currentTime):.6f}")
