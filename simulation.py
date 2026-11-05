@@ -387,31 +387,50 @@ class Simulation:
 
 
     #liczba wiadomosci indywidualnych, ktore sa juz dostepne (availableFrom <= currentTime) - mianownik
-    #wspolczynnikow dostarczenia
-    def _countAvailableMessages(self, currentTime):
+    #wspolczynnikow dostarczenia indywidualnego
+    def _countAvailableIndividualMessages(self, currentTime):
         return sum(1 for availableFrom in self._messageAvailableFrom.values() if availableFrom <= currentTime)
 
 
     #(liczba dostarczonych wiadomosci indywidualnych) / (liczba juz dostepnych wiadomosci indywidualnych).
     #Kazda wiadomosc liczy sie najwyzej raz, niezaleznie od liczby kopii/ponownych dostarczen
-    def getDeliveryRatio(self, currentTime):
-        availableCount = self._countAvailableMessages(currentTime)
+    def getIndividualDeliveryRatio(self, currentTime):
+        availableCount = self._countAvailableIndividualMessages(currentTime)
         if availableCount == 0:
             return 0.0
         return len(self._deliveredAt) / availableCount
 
 
-    #jak getDeliveryRatio, ale liczy tylko te wiadomosci, dla ktorych potwierdzenie odbioru wrocilo do nadawcy
-    def getConfirmedDeliveryRatio(self, currentTime):
-        availableCount = self._countAvailableMessages(currentTime)
+    #jak getIndividualDeliveryRatio, ale liczy tylko te wiadomosci, dla ktorych potwierdzenie odbioru
+    #wrocilo do nadawcy
+    def getIndividualConfirmedDeliveryRatio(self, currentTime):
+        availableCount = self._countAvailableIndividualMessages(currentTime)
         if availableCount == 0:
             return 0.0
         return len(self._acknowledgedAt) / availableCount
 
 
-    #sredni czas (w ms) od momentu gdy wiadomosc stala sie dostepna (availableFrom) do momentu jej pierwszego
-    #dostarczenia do adresata. Liczony tylko dla wiadomosci, ktore juz zostaly dostarczone
-    def getAverageTimeInNetwork(self):
+    #sredni czas (w ms), jaki kazda juz dostepna wiadomosc indywidualna spedzila dotychczas w sieci: od
+    #momentu gdy stala sie dostepna (availableFrom) do jej pierwszego dostarczenia (jesli juz dostarczona)
+    #albo do currentTime (jesli jeszcze nie - czas wciaz rosnie). W przeciwienstwie do
+    #getAverageIndividualDeliveryTime liczy WSZYSTKIE juz dostepne wiadomosci, nie tylko dostarczone -
+    #ma wiec sens liczony na biezaco, w trakcie trwania symulacji
+    def getAverageIndividualTimeInNetwork(self, currentTime):
+        durations = [
+            self._deliveredAt.get(key, currentTime) - availableFrom
+            for key, availableFrom in self._messageAvailableFrom.items()
+            if availableFrom <= currentTime
+        ]
+        if not durations:
+            return 0.0
+        return sum(durations) / len(durations)
+
+
+    #sredni czas (w ms), jaki zajelo dostarczenie wiadomosci indywidualnej - od momentu gdy stala sie
+    #dostepna (availableFrom) do momentu jej pierwszego dostarczenia do adresata. Liczony tylko dla
+    #wiadomosci, ktore juz zostaly dostarczone, wiec ma sens dopiero na koniec symulacji (patrz metrics.py) -
+    #w jej trakcie wiadomosci wciaz w drodze sa tu po prostu niewidoczne, co moze dawac zwodniczo niski wynik
+    def getAverageIndividualDeliveryTime(self):
         if not self._deliveredAt:
             return 0.0
         totalTime = sum(deliveredTime - self._messageAvailableFrom[key] for key, deliveredTime in self._deliveredAt.items())
@@ -443,7 +462,7 @@ class Simulation:
 
 
     #(liczba pakietow grupowych, ktore dotarly do WSZYSTKICH czlonkow swojej grupy) / (liczba pakietow
-    #grupowych, ktore sa juz dostepne). Analogicznie do getDeliveryRatio, ale caly pakiet liczy sie jako
+    #grupowych, ktore sa juz dostepne). Analogicznie do getIndividualDeliveryRatio, ale caly pakiet liczy sie jako
     #dostarczony tylko wtedy, gdy dotarl do kazdego adresata z grupy, nie tylko jednego
     def getGroupDeliveryRatio(self, currentTime):
         availableCount = self._countAvailableGroupMessages(currentTime)

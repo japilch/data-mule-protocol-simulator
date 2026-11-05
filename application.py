@@ -1,6 +1,6 @@
 #application.py
 from simulation import Simulation
-from metrics import printEnergyConsumption, printMetricsCsvHeader, printMetricsCsvRow
+from metrics import printEnergyConsumption, printMetricsCsvHeader, printMetricsCsvRow, printFinalIndividualDeliveryTime
 
 simulation = Simulation(lowPriorityTokensThreshold=4)
 simulation.addDevicesFromFile("data/devices/devices_generated.json", "data/messages/messages_generated.json")
@@ -24,5 +24,7 @@ for step in range(1, stepsCount):
     if step % metricsEveryStep == 0:
 #        printEnergyConsumption(simulation, currentTime)
         printMetricsCsvRow(simulation, currentTime)
+
+printFinalIndividualDeliveryTime(simulation)
 
 #simulation.printDevices()
