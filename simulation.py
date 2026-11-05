@@ -713,9 +713,16 @@ class Simulation:
         while addressedToScannerPacketsCounter < len(
                 packetsAddressedToScanner) or addressedToAdvertiserPacketsCounter < len(packetsAddressedToAdvertiser):
 
-            # nieoptymalne rozwiazanie uzyte aby kod byl bardziej przejrzysty
-            senderCopy = copy.deepcopy(sender)
-            receiverCopy = copy.deepcopy(receiver)
+            # zrzut stanu do ew. wycofania (patrz nizej) - tylko pola, ktore ta funkcja faktycznie zmienia
+            # w jednej iteracji: packets (dodanie/usuniecie pakietu, w tym mutacja jego availableFrom -
+            # dlatego kopiujemy GLEBOKO, a nie tylko liste) i consumedPower (zwykla liczba). Nie kopiujemy
+            # calego urzadzenia - reszta jego pol (lastMetDevices, lastMetGroups, receivedRegister,
+            # routePoints, scheduledPackets...) nie jest tu w ogole dotykana, a to one dominowaly koszt
+            # pelnego copy.deepcopy(device)
+            senderPacketsSnapshot = copy.deepcopy(sender.packets)
+            senderConsumedPowerSnapshot = sender.consumedPower
+            receiverPacketsSnapshot = copy.deepcopy(receiver.packets)
+            receiverConsumedPowerSnapshot = receiver.consumedPower
 
             advertiserHasPacketLeft = addressedToScannerPacketsCounter < len(packetsAddressedToScanner)
             scannerHasPacketLeft = addressedToAdvertiserPacketsCounter < len(packetsAddressedToAdvertiser)
@@ -753,14 +760,14 @@ class Simulation:
 
                 addressedToAdvertiserPacketsCounter += 1
 
-            # jezeli urzadzenia opuscily swoj zasieg, to wycofaj zmiany i zerwij petle
-            # (odejmuje timeStart, bo to jest moment, w ktorym stoja urzadzenia). sender/receiver to te
-            # same obiekty, co advertiser/scanner u wywolujacego - podmiana __dict__ (a nie samej
-            # lokalnej zmiennej) przywraca prawdziwy stan tych obiektow do zrzutu z poczatku tej iteracji,
-            # wiec ostatni (nieudany) transfer pakietu faktycznie zostaje wycofany
+            # jezeli urzadzenia opuscily swoj zasieg, to wycofaj zmiany i zerwij petle (odejmuje timeStart,
+            # bo to jest moment, w ktorym stoja urzadzenia). Przywracamy tylko te pola, ktore ten blok
+            # faktycznie zmienil (patrz zrzut wyzej) - to w pelni wycofuje ostatni (nieudany) transfer pakietu
             if not self.areDevicesInRangeAfterTime(sender, receiver, currentTime - timeStart):
-                sender.__dict__ = senderCopy.__dict__
-                receiver.__dict__ = receiverCopy.__dict__
+                sender.packets = senderPacketsSnapshot
+                sender.consumedPower = senderConsumedPowerSnapshot
+                receiver.packets = receiverPacketsSnapshot
+                receiver.consumedPower = receiverConsumedPowerSnapshot
                 break
 
             i += 1
@@ -778,9 +785,16 @@ class Simulation:
         while addressedToScannerPacketsCounter < len(
                 packetsAddressedToScanner) or addressedToAdvertiserPacketsCounter < len(packetsAddressedToAdvertiser):
 
-            # nieoptymalne rozwiazanie uzyte aby kod byl bardziej przejrzysty
-            senderCopy = copy.deepcopy(sender)
-            receiverCopy = copy.deepcopy(receiver)
+            # zrzut stanu do ew. wycofania (patrz nizej) - tylko pola, ktore ta funkcja faktycznie zmienia
+            # w jednej iteracji: packets (dodanie/usuniecie pakietu, w tym mutacja jego availableFrom oraz,
+            # dla pakietu z tokensAmount > 1, mutacja tokensAmount u nadawcy - dlatego kopiujemy GLEBOKO,
+            # a nie tylko liste) i consumedPower (zwykla liczba). Nie kopiujemy calego urzadzenia - reszta
+            # jego pol (lastMetDevices, lastMetGroups, receivedRegister, routePoints, scheduledPackets...)
+            # nie jest tu w ogole dotykana, a to one dominowaly koszt pelnego copy.deepcopy(device)
+            senderPacketsSnapshot = copy.deepcopy(sender.packets)
+            senderConsumedPowerSnapshot = sender.consumedPower
+            receiverPacketsSnapshot = copy.deepcopy(receiver.packets)
+            receiverConsumedPowerSnapshot = receiver.consumedPower
 
             advertiserHasPacketLeft = addressedToScannerPacketsCounter < len(packetsAddressedToScanner)
             scannerHasPacketLeft = addressedToAdvertiserPacketsCounter < len(packetsAddressedToAdvertiser)
@@ -830,14 +844,14 @@ class Simulation:
 
                 addressedToAdvertiserPacketsCounter += 1
 
-            # jezeli urzadzenia opuscily swoj zasieg, to wycofaj zmiany i zerwij petle
-            # (odejmuje timeStart, bo to jest moment, w ktorym stoja urzadzenia). sender/receiver to te
-            # same obiekty, co advertiser/scanner u wywolujacego - podmiana __dict__ (a nie samej
-            # lokalnej zmiennej) przywraca prawdziwy stan tych obiektow do zrzutu z poczatku tej iteracji,
-            # wiec ostatni (nieudany) transfer pakietu faktycznie zostaje wycofany
+            # jezeli urzadzenia opuscily swoj zasieg, to wycofaj zmiany i zerwij petle (odejmuje timeStart,
+            # bo to jest moment, w ktorym stoja urzadzenia). Przywracamy tylko te pola, ktore ten blok
+            # faktycznie zmienil (patrz zrzut wyzej) - to w pelni wycofuje ostatni (nieudany) transfer/podzial
             if not self.areDevicesInRangeAfterTime(sender, receiver, currentTime - timeStart):
-                sender.__dict__ = senderCopy.__dict__
-                receiver.__dict__ = receiverCopy.__dict__
+                sender.packets = senderPacketsSnapshot
+                sender.consumedPower = senderConsumedPowerSnapshot
+                receiver.packets = receiverPacketsSnapshot
+                receiver.consumedPower = receiverConsumedPowerSnapshot
                 break
 
             i += 1
