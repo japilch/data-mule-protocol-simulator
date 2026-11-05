@@ -115,7 +115,10 @@ class Simulation:
                 address = deviceData['address'],
                 groupAddress = deviceData['groupAddress'],
                 speed = deviceData['speed'],
-                availableMemory = deviceData['availableMemory'],
+                # plik podaje availableMemory w kilobajtach (patrz Device.__init__), a caly rachunek pamieci
+                # w symulatorze (Packet.getTransmissionLength, Device.getAvailableMemory) jest w bajtach -
+                # bez tego przeliczenia bufor byl 1000x mniejszy, niz zamierzony
+                availableMemory = deviceData['availableMemory'] * 1000,
                 batteryCapacity = deviceData['batteryCapacity'],
                 radioOffPowerConsumption = deviceData['radioOffPowerConsumption'],
                 sendingPowerConsumption = deviceData['sendingPowerConsumption'],
