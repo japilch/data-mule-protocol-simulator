@@ -335,9 +335,25 @@ class Simulation:
 
     def getSortedContactMoments(self, timeStart, timeEnd):
         contactMoments = []
+        stepSeconds = (timeEnd - timeStart) / 1000.0
         for advertiser in self.devices.values():  # advertiser
             for scanner in self.devices.values():  # scanner
                 if advertiser is scanner:
+                    continue
+
+                # OPTYMALIZACJA (bez wplywu na wynik): dwa urzadzenia nie moga zblizac sie do siebie szybciej,
+                # niz suma ich predkosci (advertiser.speed + scanner.speed) - to maksimum nieosiagalne dla
+                # zadnej trasy, bo najszybsze mozliwe zblizanie to ruch po linii prostej, prosto na siebie.
+                # Jesli wiec nawet przy tym najlepszym mozliwym tempie (maxPossibleClosingDistance) para nie
+                # zdolalaby wejsc w zasieg w czasie calego kroku (timeEnd - timeStart), to ZADNA pojedyncza
+                # chwila rozgloszenia w tym kroku tez nie moze dac kontaktu - caly ponizszy blok (petla "while"
+                # po wszystkich chwilach rozgloszenia) jest dla tej pary bezpiecznie pomijany.
+                # To jest dowod matematyczny (nierownosc trojkata), a nie przyblizenie - wynik funkcji
+                # pozostaje dokladnie taki sam, zmienia sie tylko to, ile pracy trzeba wykonac, by go uzyskac.
+                currentDistance = self.calculateDistanceBetweenDevices(advertiser, scanner)
+                maxPossibleClosingDistance = (advertiser.speed + scanner.speed) * stepSeconds
+                radioRange = min(advertiser.radioRange, scanner.radioRange)
+                if currentDistance - maxPossibleClosingDistance > radioRange:
                     continue
 
                 advertisementTime = advertiser.getFirstAdvertisementTimeAfter(
