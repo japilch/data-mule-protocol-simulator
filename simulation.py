@@ -386,6 +386,38 @@ class Simulation:
         return {address: device.consumedPower for address, device in self.devices.items()}
 
 
+    #dla kazdego urzadzenia: (faktyczne consumedPower od t=0) - (consumedPower, jakie by bylo, gdyby caly
+    #czas od t=0 do currentTime radio bylo wylaczone, czyli liczone wylacznie jako radioOffPowerConsumption).
+    #Izoluje w ten sposob koszt energetyczny samego dzialania protokolu (skanowanie/rozglaszanie/transmisje)
+    #od kosztu bazowego, ktory i tak zostalby poniesiony. Baseline liczony tak samo (w sekundach), jak
+    #updateEnergyMetrics liczy radioOffCost, zeby obie wielkosci byly ze soba porownywalne
+    def _communicationEnergyCosts(self, currentTime):
+        elapsedSeconds = currentTime / 1000.0
+        return [
+            device.consumedPower - device.radioOffPowerConsumption * elapsedSeconds
+            for device in self.devices.values()
+        ]
+
+
+    #srednie (po wszystkich urzadzeniach) zuzycie energii przeznaczonej na komunikacje (w uAh) od t=0 -
+    #patrz _communicationEnergyCosts
+    def getAverageCommunicationEnergyCost(self, currentTime):
+        costs = self._communicationEnergyCosts(currentTime)
+        if not costs:
+            return 0.0
+        return sum(costs) / len(costs)
+
+
+    #wariancja zuzycia energii przeznaczonej na komunikacje (patrz getAverageCommunicationEnergyCost) po
+    #wszystkich urzadzeniach (populacyjna - liczona po wszystkich, nie po probie)
+    def getCommunicationEnergyCostVariance(self, currentTime):
+        costs = self._communicationEnergyCosts(currentTime)
+        if not costs:
+            return 0.0
+        average = sum(costs) / len(costs)
+        return sum((cost - average) ** 2 for cost in costs) / len(costs)
+
+
     #liczba wiadomosci indywidualnych, ktore sa juz dostepne (availableFrom <= currentTime) - mianownik
     #wspolczynnikow dostarczenia indywidualnego
     def _countAvailableIndividualMessages(self, currentTime):
