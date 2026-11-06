@@ -28,6 +28,14 @@ def printFinalIndividualDeliveryTime(simulation):
     print(f"sredni czas dostarczenia wiadomosci indywidualnych: {simulation.getAverageIndividualDeliveryTime()/1000:.2f} s")
 
 
+#podsumowanie calosci - dla kazdego urzadzenia jego skumulowane bajty wyslane/odebrane od t=0. Ma sens
+#tylko RAZ, na koniec symulacji (patrz Device.bytesSent/bytesReceived)
+def printFinalBytesSentAndReceived(simulation):
+    print("adres;bajty wyslane;bajty odebrane")
+    for address, device in simulation.devices.items():
+        print(f"{address};{device.bytesSent};{device.bytesReceived}")
+
+
 #naglowek wiersza CSV wypisywanego przez printMetricsCsvRow - do wypisania raz, przed pierwszym wierszem.
 #Kolumna "odsetek urzadzen bez energii" pojawia sie tylko, gdy symulacja ma shutDownDevicesWithoutEnergy=True -
 #przy False wyczerpanie baterii nie ma zadnych konsekwencji, wiec ta wartosc byłaby pozbawiona sensu
@@ -36,7 +44,8 @@ def printMetricsCsvHeader(simulation):
               "sredni czas w sieci indywidualny;wariancja czasu w sieci indywidualnego;srednia zajetosc pamieci;"
               "wariancja zajetosci pamieci;odsetek urzadzen zajetych w ponad 90%;wspolczynnik dostarczenia grupowego;"
               "sredni zasieg grupowy;wariancja zasiegu grupowego;srednie zuzycie energii na komunikacje;"
-              "wariancja zuzycia energii na komunikacje")
+              "wariancja zuzycia energii na komunikacje;srednie bajty wyslane;wariancja bajtow wyslanych;"
+              "srednie bajty odebrane;wariancja bajtow odebranych")
     if simulation.shutDownDevicesWithoutEnergy:
         header += ";odsetek urzadzen bez energii"
     print(header)
@@ -57,7 +66,11 @@ def printMetricsCsvRow(simulation, currentTime):
            f"{simulation.getAverageGroupReachRatio(currentTime):.2%};"
            f"{simulation.getGroupReachRatioVariance(currentTime):.6f};"
            f"{simulation.getAverageCommunicationEnergyCost(currentTime):.4f};"
-           f"{simulation.getCommunicationEnergyCostVariance(currentTime):.6f}")
+           f"{simulation.getCommunicationEnergyCostVariance(currentTime):.6f};"
+           f"{simulation.getAverageBytesSent():.2f};"
+           f"{simulation.getBytesSentVariance():.6f};"
+           f"{simulation.getAverageBytesReceived():.2f};"
+           f"{simulation.getBytesReceivedVariance():.6f}")
     if simulation.shutDownDevicesWithoutEnergy:
         row += f";{simulation.getDeadDeviceRatio():.2%}"
     print(row)

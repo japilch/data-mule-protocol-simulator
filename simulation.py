@@ -418,11 +418,19 @@ class Simulation:
 
 
     #dolicza koszt energetyczny jednostronnej transmisji: sender placi sendingPowerConsumption,
-    #receiver placi receivingPowerConsumption, oba za durationMs (w milisekundach)
+    #receiver placi receivingPowerConsumption, oba za durationMs (w milisekundach). Odtwarza tez liczbe
+    #faktycznie przeslanych bajtow (durationMs * predkosc) i dolicza ja do bytesSent/bytesReceived -
+    #to dokladna odwrotnosc calculateTransmissionTime (dlugosc / predkosc = czas), wiec round() tylko
+    #usuwa znikomy szum zmiennoprzecinkowy z tej odwrotnej operacji, odtwarzajac oryginalna (calkowita) dlugosc
     def chargeTransmissionEnergy(self, sender, receiver, durationMs):
         durationSeconds = durationMs / 1000.0
         sender.consumedPower += durationSeconds * sender.sendingPowerConsumption
         receiver.consumedPower += durationSeconds * receiver.receivingPowerConsumption
+
+        transmissionSpeed = min(sender.transferSpeed, receiver.transferSpeed)
+        length = round(durationMs * transmissionSpeed)
+        sender.bytesSent += length
+        receiver.bytesReceived += length
 
 
     #dolicza do consumedPower danego urzadzenia koszt skanowania, rozglaszania i wylaczonego radia za czas,
@@ -493,6 +501,41 @@ class Simulation:
             return 0.0
         average = sum(costs) / len(costs)
         return sum((cost - average) ** 2 for cost in costs) / len(costs)
+
+
+    #srednia (po wszystkich urzadzeniach) liczba bajtow wyslanych/odebranych od t=0 - prostsza, mniej
+    #"naciagana" alternatywa/dopelnienie metryk energetycznych (patrz Device.bytesSent/bytesReceived,
+    #Simulation.chargeTransmissionEnergy)
+    def getAverageBytesSent(self):
+        if not self.devices:
+            return 0.0
+        return sum(device.bytesSent for device in self.devices.values()) / len(self.devices)
+
+
+    #wariancja liczby bajtow wyslanych (patrz getAverageBytesSent) po wszystkich urzadzeniach
+    #(populacyjna - liczona po wszystkich, nie po probie)
+    def getBytesSentVariance(self):
+        if not self.devices:
+            return 0.0
+        values = [device.bytesSent for device in self.devices.values()]
+        average = sum(values) / len(values)
+        return sum((value - average) ** 2 for value in values) / len(values)
+
+
+    #jak getAverageBytesSent, ale dla bajtow odebranych
+    def getAverageBytesReceived(self):
+        if not self.devices:
+            return 0.0
+        return sum(device.bytesReceived for device in self.devices.values()) / len(self.devices)
+
+
+    #jak getBytesSentVariance, ale dla bajtow odebranych
+    def getBytesReceivedVariance(self):
+        if not self.devices:
+            return 0.0
+        values = [device.bytesReceived for device in self.devices.values()]
+        average = sum(values) / len(values)
+        return sum((value - average) ** 2 for value in values) / len(values)
 
 
     #odsetek (0.0-1.0) urzadzen, ktore juz wyczerpaly baterie (Device.hasRunOutOfEnergy). Sama wartosc ma
@@ -723,12 +766,17 @@ class Simulation:
         while addressedToScannerPacketsCounter < len(
                 packetsAddressedToScanner) or addressedToAdvertiserPacketsCounter < len(packetsAddressedToAdvertiser):
 
-            # zrzut stanu do ew. wycofania (patrz nizej) - tylko consumedPower obu urzadzen (zwykle liczby).
+            # zrzut stanu do ew. wycofania (patrz nizej) - tylko consumedPower i bytesSent/bytesReceived
+            # obu urzadzen (zwykle liczby, oba doliczane przez chargeTransmissionEnergy dla TEGO transferu).
             # Lista packets NIE jest tu kopiowana - addPacketIfMemoryAvailable zwraca (czyDodano,
             # eksmitowanePakiety), co pozwala wycofanie zrobic precyzyjnie (patrz nizej), bez kopiowania
             # czegokolwiek proporcjonalnego do liczby pakietow urzadzenia
             senderConsumedPowerSnapshot = sender.consumedPower
             receiverConsumedPowerSnapshot = receiver.consumedPower
+            senderBytesSentSnapshot = sender.bytesSent
+            senderBytesReceivedSnapshot = sender.bytesReceived
+            receiverBytesSentSnapshot = receiver.bytesSent
+            receiverBytesReceivedSnapshot = receiver.bytesReceived
 
             advertiserHasPacketLeft = addressedToScannerPacketsCounter < len(packetsAddressedToScanner)
             scannerHasPacketLeft = addressedToAdvertiserPacketsCounter < len(packetsAddressedToAdvertiser)
@@ -792,6 +840,10 @@ class Simulation:
                     removedFromDevice.packets.insert(removedFromIndex, packet)
                 sender.consumedPower = senderConsumedPowerSnapshot
                 receiver.consumedPower = receiverConsumedPowerSnapshot
+                sender.bytesSent = senderBytesSentSnapshot
+                sender.bytesReceived = senderBytesReceivedSnapshot
+                receiver.bytesSent = receiverBytesSentSnapshot
+                receiver.bytesReceived = receiverBytesReceivedSnapshot
                 break
 
             i += 1
@@ -809,12 +861,17 @@ class Simulation:
         while addressedToScannerPacketsCounter < len(
                 packetsAddressedToScanner) or addressedToAdvertiserPacketsCounter < len(packetsAddressedToAdvertiser):
 
-            # zrzut stanu do ew. wycofania (patrz nizej) - tylko consumedPower obu urzadzen (zwykle liczby).
+            # zrzut stanu do ew. wycofania (patrz nizej) - tylko consumedPower i bytesSent/bytesReceived
+            # obu urzadzen (zwykle liczby, oba doliczane przez chargeTransmissionEnergy dla TEGO transferu).
             # Lista packets NIE jest tu kopiowana - addPacketIfMemoryAvailable zwraca (czyDodano,
             # eksmitowanePakiety), co pozwala wycofanie zrobic precyzyjnie (patrz nizej), bez kopiowania
             # czegokolwiek proporcjonalnego do liczby pakietow urzadzenia
             senderConsumedPowerSnapshot = sender.consumedPower
             receiverConsumedPowerSnapshot = receiver.consumedPower
+            senderBytesSentSnapshot = sender.bytesSent
+            senderBytesReceivedSnapshot = sender.bytesReceived
+            receiverBytesSentSnapshot = receiver.bytesSent
+            receiverBytesReceivedSnapshot = receiver.bytesReceived
 
             # dokladnie jedno z (oldAvailableFrom, oldTokensAmount) zostanie ustawione nizej, w zaleznosci
             # od tego, czy pakiet byl w calosci przekazany, czy podzielony - rollback sprawdza, ktore
@@ -903,6 +960,10 @@ class Simulation:
                     removedFromDevice.packets.insert(removedFromIndex, packet)
                 sender.consumedPower = senderConsumedPowerSnapshot
                 receiver.consumedPower = receiverConsumedPowerSnapshot
+                sender.bytesSent = senderBytesSentSnapshot
+                sender.bytesReceived = senderBytesReceivedSnapshot
+                receiver.bytesSent = receiverBytesSentSnapshot
+                receiver.bytesReceived = receiverBytesReceivedSnapshot
                 break
 
             i += 1

@@ -67,6 +67,12 @@ class Device:
         # zuzycie energii skumulowane od t=0 symulacji, w mikroamperogodzinach
         self.consumedPower = 0.0
 
+        # suma bajtow wyslanych/odebranych przez to urzadzenie od t=0 symulacji (patrz
+        # Simulation.chargeTransmissionEnergy) - prostsza, mniej "naciagana" alternatywa/dopelnienie
+        # metryk energetycznych
+        self.bytesSent = 0
+        self.bytesReceived = 0
+
         # ostatni moment (ms), do ktorego koszt bazowy (skanowanie/rozglaszanie/radio wylaczone) zostal
         # doliczony do consumedPower - patrz Simulation._accrueBaselineEnergy
         self.lastEnergyUpdateTime = 0
