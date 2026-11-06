@@ -18,7 +18,8 @@ class Simulation:
                  lastMetDevicesSize=250,
                  lastMetGroupsSize=500,
                  receivedRegisterSize=250,
-                 shutDownDevicesWithoutEnergy=False):
+                 shutDownDevicesWithoutEnergy=False,
+                 enableOptimizationPhase=True):
         #each device is stored under its address, name also can be a good option
         self.devices = {}
         # these variables are meant to be stored in config file in te future
@@ -36,6 +37,12 @@ class Simulation:
         #nie dotyka, bo zakladamy, ze urzadzenia jezdza na pojazdach). Domyslnie False - bateria nie jest
         #w ogole brana pod uwage, zachowanie identyczne jak przed wprowadzeniem tej flagi
         self.shutDownDevicesWithoutEnergy = shutDownDevicesWithoutEnergy
+
+        #czy w exchangeMessages wykonywana jest faza optymalizacji (wymiana tablic lastMetDevices/lastMetGroups
+        #i pakietow jednotokenowych - patrz recordMeeting/getOneTokenPackets). Domyslnie True - zachowanie
+        #identyczne jak przed wprowadzeniem tej flagi. False calkowicie ja pomija: oba urzadzenia przechodza
+        #prosto do zwolnienia pamieci fazy sprayowania, bez zadnej dodatkowej transmisji/kosztu energetycznego
+        self.enableOptimizationPhase = enableOptimizationPhase
 
         #MTU - maksymalny rozmiar kazdego pakietu wysylanego w eterze, w tym pakietow informacyjnych
         #(oferta/zadanie/info) - patrz capRecordsToMtu/capRecordCountToMtu. Dla pakietu z wiadomoscia
@@ -1257,77 +1264,79 @@ class Simulation:
                 self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
                 continue
 
-            # faza optymalizacji: wymiana tablic ostatnio widzianych urzadzen/grup (patrz recordMeeting/getOneTokenPackets)
+            # faza optymalizacji: wymiana tablic ostatnio widzianych urzadzen/grup (patrz recordMeeting/getOneTokenPackets) -
+            # cala faza jest samodzielna (rezerwuje i zwalnia tylko wlasna pamiec, wlasne wczesne wyjscia maja juz
+            # swoj cleanup), wiec self.enableOptimizationPhase pozwala ja w calosci pominac
+            if self.enableOptimizationPhase:
+                # bez capRecordsToMtu/capRecordCountToMtu - lastMetDevicesSize/lastMetGroupsSize sa parametrami
+                # konfiguracyjnymi urzadzenia, dobieranymi tak, by ich suma nigdy nie przekroczyla MTU (patrz self.packetLengthLimit)
+                advertiserOptimizingPacketSize = (len(advertiser.lastMetDevices) + len(
+                    advertiser.lastMetGroups)) * 3 + 7  # 3 bytes per record, 7-byte header
+                scannerOptimizingPacketSize = (len(scanner.lastMetDevices) + len(scanner.lastMetGroups)) * 3 + 7
 
-            # bez capRecordsToMtu/capRecordCountToMtu - lastMetDevicesSize/lastMetGroupsSize sa parametrami
-            # konfiguracyjnymi urzadzenia, dobieranymi tak, by ich suma nigdy nie przekroczyla MTU (patrz self.packetLengthLimit)
-            advertiserOptimizingPacketSize = (len(advertiser.lastMetDevices) + len(
-                advertiser.lastMetGroups)) * 3 + 7  # 3 bytes per record, 7-byte header
-            scannerOptimizingPacketSize = (len(scanner.lastMetDevices) + len(scanner.lastMetGroups)) * 3 + 7
+                advertiserOptimizingTime = self.calculateTransmissionTime(advertiser, scanner, advertiserOptimizingPacketSize)
+                self.chargeTransmissionEnergy(advertiser, scanner, advertiserOptimizingTime)
+                currentTime += advertiserOptimizingTime
 
-            advertiserOptimizingTime = self.calculateTransmissionTime(advertiser, scanner, advertiserOptimizingPacketSize)
-            self.chargeTransmissionEnergy(advertiser, scanner, advertiserOptimizingTime)
-            currentTime += advertiserOptimizingTime
+                scannerOptimizingTime = self.calculateTransmissionTime(advertiser, scanner, scannerOptimizingPacketSize)
+                self.chargeTransmissionEnergy(scanner, advertiser, scannerOptimizingTime)
+                currentTime += scannerOptimizingTime
 
-            scannerOptimizingTime = self.calculateTransmissionTime(advertiser, scanner, scannerOptimizingPacketSize)
-            self.chargeTransmissionEnergy(scanner, advertiser, scannerOptimizingTime)
-            currentTime += scannerOptimizingTime
-
-            # jezeli opuscily zasieg, zakoncz cala transmisje
-            if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
-                advertiser.busyUntil = currentTime
-                scanner.busyUntil = currentTime
-                self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
-                continue
-
-            if advertiser.getAvailableMemory(currentTime) >= scannerOptimizingPacketSize and scanner.getAvailableMemory(currentTime) >= advertiserOptimizingPacketSize:
-                advertiser.consumeMemory(scannerOptimizingPacketSize)
-                scanner.consumeMemory(advertiserOptimizingPacketSize)
-
-                # osobny pakiet informujacy, analogiczny do tego z fazy sprayowania (patrz advertiserInfoPacketLengthInBytes
-                # powyzej), ale ogloszajacy wylacznie pakiety z tokensAmount == 1 (patrz getOneTokenInfoPacketLength)
-                advertiserOneTokenInfoPacketLengthInBytes = self.capRecordCountToMtu(
-                    advertiser.getOneTokenInfoPacketLength(currentTime, scanner), 2, 9) * 9 + 2
-                advertiserOneTokenInfoTime = self.calculateTransmissionTime(advertiser, scanner, advertiserOneTokenInfoPacketLengthInBytes)
-                self.chargeTransmissionEnergy(advertiser, scanner, advertiserOneTokenInfoTime)
-                currentTime += advertiserOneTokenInfoTime
-
-                scannerOneTokenInfoPacketLengthInBytes = self.capRecordCountToMtu(
-                    scanner.getOneTokenInfoPacketLength(currentTime, advertiser), 2, 9) * 9 + 2
-                scannerOneTokenInfoTime = self.calculateTransmissionTime(advertiser, scanner, scannerOneTokenInfoPacketLengthInBytes)
-                self.chargeTransmissionEnergy(scanner, advertiser, scannerOneTokenInfoTime)
-                currentTime += scannerOneTokenInfoTime
-
-                # jezeli opuscily zasieg w trakcie wymiany tego pakietu, przerywamy i zwalniamy to, co juz zarezerwowane
+                # jezeli opuscily zasieg, zakoncz cala transmisje
                 if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
-                    advertiser.freeMemory(scannerOptimizingPacketSize)
-                    scanner.freeMemory(advertiserOptimizingPacketSize)
                     advertiser.busyUntil = currentTime
                     scanner.busyUntil = currentTime
                     self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
                     continue
 
-                if advertiser.getAvailableMemory(currentTime) >= scannerOneTokenInfoPacketLengthInBytes and scanner.getAvailableMemory(currentTime) >= advertiserOneTokenInfoPacketLengthInBytes:
-                    advertiser.consumeMemory(scannerOneTokenInfoPacketLengthInBytes)
-                    scanner.consumeMemory(advertiserOneTokenInfoPacketLengthInBytes)
+                if advertiser.getAvailableMemory(currentTime) >= scannerOptimizingPacketSize and scanner.getAvailableMemory(currentTime) >= advertiserOptimizingPacketSize:
+                    advertiser.consumeMemory(scannerOptimizingPacketSize)
+                    scanner.consumeMemory(advertiserOptimizingPacketSize)
 
-                    #tu są szykowane pakiety, dla których scanner ma wyższy stosunek (liczba wystąpień adresu w lastMetDevices)/(rozmiar lastMetDevices),
-                    # a po nich (w jednej list) następują pakiety, dla których ma wyższy (liczba wystąpień adresu w lastMetGroups)/(rozmiar lastMetGroups)
-                    # (pakiety, ktore druga strona juz posiada, sa pomijane wewnatrz getOneTokenPackets) - decyzja pozostaje
-                    # jednostronna, pakiet informujacy powyzej jedynie uczciwie wlicza jej koszt transmisji
-                    advertiserOneTokenPackets = advertiser.getOneTokenPackets(currentTime, scanner)
-                    scannerOneTokenPackets = scanner.getOneTokenPackets(currentTime, advertiser)
+                    # osobny pakiet informujacy, analogiczny do tego z fazy sprayowania (patrz advertiserInfoPacketLengthInBytes
+                    # powyzej), ale ogloszajacy wylacznie pakiety z tokensAmount == 1 (patrz getOneTokenInfoPacketLength)
+                    advertiserOneTokenInfoPacketLengthInBytes = self.capRecordCountToMtu(
+                        advertiser.getOneTokenInfoPacketLength(currentTime, scanner), 2, 9) * 9 + 2
+                    advertiserOneTokenInfoTime = self.calculateTransmissionTime(advertiser, scanner, advertiserOneTokenInfoPacketLengthInBytes)
+                    self.chargeTransmissionEnergy(advertiser, scanner, advertiserOneTokenInfoTime)
+                    currentTime += advertiserOneTokenInfoTime
 
-                    currentTime = self.announceTransferCount(advertiser, scanner, currentTime)
-                    currentTime = self.transmitDirectPackets(advertiser, scanner, advertiserOneTokenPackets,
-                                                                   scannerOneTokenPackets, currentTime, timeStart, False)
+                    scannerOneTokenInfoPacketLengthInBytes = self.capRecordCountToMtu(
+                        scanner.getOneTokenInfoPacketLength(currentTime, advertiser), 2, 9) * 9 + 2
+                    scannerOneTokenInfoTime = self.calculateTransmissionTime(advertiser, scanner, scannerOneTokenInfoPacketLengthInBytes)
+                    self.chargeTransmissionEnergy(scanner, advertiser, scannerOneTokenInfoTime)
+                    currentTime += scannerOneTokenInfoTime
 
-                    advertiser.freeMemory(scannerOneTokenInfoPacketLengthInBytes)
-                    scanner.freeMemory(advertiserOneTokenInfoPacketLengthInBytes)
+                    # jezeli opuscily zasieg w trakcie wymiany tego pakietu, przerywamy i zwalniamy to, co juz zarezerwowane
+                    if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
+                        advertiser.freeMemory(scannerOptimizingPacketSize)
+                        scanner.freeMemory(advertiserOptimizingPacketSize)
+                        advertiser.busyUntil = currentTime
+                        scanner.busyUntil = currentTime
+                        self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
+                        continue
 
-                # usuwanie tablic ostatnio widzianych
-                advertiser.freeMemory(scannerOptimizingPacketSize)
-                scanner.freeMemory(advertiserOptimizingPacketSize)
+                    if advertiser.getAvailableMemory(currentTime) >= scannerOneTokenInfoPacketLengthInBytes and scanner.getAvailableMemory(currentTime) >= advertiserOneTokenInfoPacketLengthInBytes:
+                        advertiser.consumeMemory(scannerOneTokenInfoPacketLengthInBytes)
+                        scanner.consumeMemory(advertiserOneTokenInfoPacketLengthInBytes)
+
+                        #tu są szykowane pakiety, dla których scanner ma wyższy stosunek (liczba wystąpień adresu w lastMetDevices)/(rozmiar lastMetDevices),
+                        # a po nich (w jednej list) następują pakiety, dla których ma wyższy (liczba wystąpień adresu w lastMetGroups)/(rozmiar lastMetGroups)
+                        # (pakiety, ktore druga strona juz posiada, sa pomijane wewnatrz getOneTokenPackets) - decyzja pozostaje
+                        # jednostronna, pakiet informujacy powyzej jedynie uczciwie wlicza jej koszt transmisji
+                        advertiserOneTokenPackets = advertiser.getOneTokenPackets(currentTime, scanner)
+                        scannerOneTokenPackets = scanner.getOneTokenPackets(currentTime, advertiser)
+
+                        currentTime = self.announceTransferCount(advertiser, scanner, currentTime)
+                        currentTime = self.transmitDirectPackets(advertiser, scanner, advertiserOneTokenPackets,
+                                                                       scannerOneTokenPackets, currentTime, timeStart, False)
+
+                        advertiser.freeMemory(scannerOneTokenInfoPacketLengthInBytes)
+                        scanner.freeMemory(advertiserOneTokenInfoPacketLengthInBytes)
+
+                    # usuwanie tablic ostatnio widzianych
+                    advertiser.freeMemory(scannerOptimizingPacketSize)
+                    scanner.freeMemory(advertiserOptimizingPacketSize)
 
             # usuwanie pakietow z fazy sprayowania
             advertiser.freeMemory(scannerInfoPacketLengthInBytes)
