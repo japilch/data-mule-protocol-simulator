@@ -19,7 +19,8 @@ class Simulation:
                  lastMetGroupsSize=500,
                  receivedRegisterSize=250,
                  shutDownDevicesWithoutEnergy=False,
-                 enableOptimizationPhase=True):
+                 enableOptimizationPhase=True,
+                 useBufferOccupancyInOneTokenRatio=False):
         #each device is stored under its address, name also can be a good option
         self.devices = {}
         # these variables are meant to be stored in config file in te future
@@ -43,6 +44,13 @@ class Simulation:
         #identyczne jak przed wprowadzeniem tej flagi. False calkowicie ja pomija: oba urzadzenia przechodza
         #prosto do zwolnienia pamieci fazy sprayowania, bez zadnej dodatkowej transmisji/kosztu energetycznego
         self.enableOptimizationPhase = enableOptimizationPhase
+
+        #mianownik stosunku uzywanego w Device.getOneTokenPackets (patrz lastMetRatio w device.py) przy
+        #porownywaniu, kto czesciej widzial odbiorce pakietu jednotokenowego. Domyslnie False - mianownikiem
+        #jest zawsze pelny rozmiar bufora (lastMetDevicesSize/lastMetGroupsSize), tak jak przed wprowadzeniem
+        #tej flagi. True - mianownikiem jest faktyczna zajetosc bufora (liczba wpisow jeszcze nie-None), np.
+        #przy buforze o rozmiarze 250, w ktorym zapisano jak dotad tylko 100 spotkan, dzieli przez 100, nie 250
+        self.useBufferOccupancyInOneTokenRatio = useBufferOccupancyInOneTokenRatio
 
         #MTU - maksymalny rozmiar kazdego pakietu wysylanego w eterze, w tym pakietow informacyjnych
         #(oferta/zadanie/info) - patrz capRecordsToMtu/capRecordCountToMtu. Dla pakietu z wiadomoscia
@@ -1324,8 +1332,8 @@ class Simulation:
                         # a po nich (w jednej list) następują pakiety, dla których ma wyższy (liczba wystąpień adresu w lastMetGroups)/(rozmiar lastMetGroups)
                         # (pakiety, ktore druga strona juz posiada, sa pomijane wewnatrz getOneTokenPackets) - decyzja pozostaje
                         # jednostronna, pakiet informujacy powyzej jedynie uczciwie wlicza jej koszt transmisji
-                        advertiserOneTokenPackets = advertiser.getOneTokenPackets(currentTime, scanner)
-                        scannerOneTokenPackets = scanner.getOneTokenPackets(currentTime, advertiser)
+                        advertiserOneTokenPackets = advertiser.getOneTokenPackets(currentTime, scanner, self.useBufferOccupancyInOneTokenRatio)
+                        scannerOneTokenPackets = scanner.getOneTokenPackets(currentTime, advertiser, self.useBufferOccupancyInOneTokenRatio)
 
                         currentTime = self.announceTransferCount(advertiser, scanner, currentTime)
                         currentTime = self.transmitDirectPackets(advertiser, scanner, advertiserOneTokenPackets,

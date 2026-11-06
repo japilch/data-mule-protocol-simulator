@@ -12,6 +12,18 @@ def isAddressedDirectlyTo(packet, device):
     return packet.recipientAddress == device.address
 
 
+#liczy udzial adresu (urzadzenia lub grupy) w buforze ostatnio widzianych (lastMetDevices/lastMetGroups) -
+#patrz getOneTokenPackets. Mianownikiem jest rozmiar bufora (useBufferOccupancy=False, domyslne, dotychczasowe
+#zachowanie) albo jego faktyczna zajetosc, czyli liczba wpisow jeszcze nie-None (useBufferOccupancy=True) -
+#np. przy buforze o rozmiarze 250, w ktorym zapisano jak dotad tylko 100 spotkan, mianownikiem jest 100, nie
+#250. Gdy zajetosc wynosi 0 (bufor jeszcze zupelnie pusty), zwraca 0.0, by uniknac dzielenia przez zero
+def lastMetRatio(buffer, size, address, useBufferOccupancy):
+    denominator = size - buffer.count(None) if useBufferOccupancy else size
+    if denominator == 0:
+        return 0.0
+    return buffer.count(address) / denominator
+
+
 class Device:
     def __init__(self,
                  address,
@@ -443,7 +455,7 @@ class Device:
     #wygrane dzieki lastMetGroups. Pakiety, ktore otherDevice juz posiada (para senderAddress+ID), oraz
     #pakiety zaadresowane bezposrednio do self albo do otherDevice (patrz isAddressedDirectlyTo - takie
     #pakiety obsluguje wylacznie etap 3) sa pomijane
-    def getOneTokenPackets(self, currentTime, otherDevice):
+    def getOneTokenPackets(self, currentTime, otherDevice, useBufferOccupancy=False):
         deviceBasedPackets = []
         groupBasedPackets = []
 
@@ -458,13 +470,13 @@ class Device:
                 continue
 
             if packet.isRecipientGroup:
-                ownRatio = self.lastMetGroups.count(packet.recipientAddress) / self.lastMetGroupsSize
-                otherRatio = otherDevice.lastMetGroups.count(packet.recipientAddress) / otherDevice.lastMetGroupsSize
+                ownRatio = lastMetRatio(self.lastMetGroups, self.lastMetGroupsSize, packet.recipientAddress, useBufferOccupancy)
+                otherRatio = lastMetRatio(otherDevice.lastMetGroups, otherDevice.lastMetGroupsSize, packet.recipientAddress, useBufferOccupancy)
                 if otherRatio > ownRatio:
                     groupBasedPackets.append(packet)
             else:
-                ownRatio = self.lastMetDevices.count(packet.recipientAddress) / self.lastMetDevicesSize
-                otherRatio = otherDevice.lastMetDevices.count(packet.recipientAddress) / otherDevice.lastMetDevicesSize
+                ownRatio = lastMetRatio(self.lastMetDevices, self.lastMetDevicesSize, packet.recipientAddress, useBufferOccupancy)
+                otherRatio = lastMetRatio(otherDevice.lastMetDevices, otherDevice.lastMetDevicesSize, packet.recipientAddress, useBufferOccupancy)
                 if otherRatio > ownRatio:
                     deviceBasedPackets.append(packet)
 
