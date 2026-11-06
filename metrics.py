@@ -16,9 +16,9 @@ def printIndividualDeliveryMetrics(simulation, currentTime):
 
 def printMemoryMetrics(simulation, currentTime):
     print(f"--- metryki pamieci (t={currentTime/1000} s) ---")
-    print(f"  srednia zajetosc pamieci: {simulation.getAverageMemoryUsage(currentTime):.2%}")
+    print(f"  srednia zajetosc pamieci: {simulation.getAverageMemoryUsage(currentTime):.4f}")
     print(f"  wariancja zajetosci pamieci: {simulation.getMemoryUsageVariance(currentTime):.6f}")
-    print(f"  odsetek urzadzen zajetych w ponad 90%: {simulation.getHighMemoryUsageDeviceRatio(currentTime):.2%}")
+    print(f"  odsetek urzadzen zajetych w ponad 90%: {simulation.getHighMemoryUsageDeviceRatio(currentTime):.4f}")
 
 
 #tylko dla wiadomosci indywidualnych, ktore zostaly juz dostarczone - w przeciwienstwie do
@@ -59,11 +59,11 @@ def printMetricsCsvRow(simulation, currentTime):
            f"{simulation.getIndividualConfirmedDeliveryRatio(currentTime):.4f};"
            f"{simulation.getAverageIndividualTimeInNetwork(currentTime)/1000:.2f};"
            f"{simulation.getIndividualTimeInNetworkVariance(currentTime)/1_000_000:.2f};"
-           f"{simulation.getAverageMemoryUsage(currentTime):.2%};"
+           f"{simulation.getAverageMemoryUsage(currentTime):.4f};"
            f"{simulation.getMemoryUsageVariance(currentTime):.6f};"
-           f"{simulation.getHighMemoryUsageDeviceRatio(currentTime):.2%};"
+           f"{simulation.getHighMemoryUsageDeviceRatio(currentTime):.4f};"
            f"{simulation.getGroupDeliveryRatio(currentTime):.4f};"
-           f"{simulation.getAverageGroupReachRatio(currentTime):.2%};"
+           f"{simulation.getAverageGroupReachRatio(currentTime):.4f};"
            f"{simulation.getGroupReachRatioVariance(currentTime):.6f};"
            f"{simulation.getAverageCommunicationEnergyCost(currentTime):.4f};"
            f"{simulation.getCommunicationEnergyCostVariance(currentTime):.6f};"
@@ -72,5 +72,5 @@ def printMetricsCsvRow(simulation, currentTime):
            f"{simulation.getAverageBytesReceived():.2f};"
            f"{simulation.getBytesReceivedVariance():.6f}")
     if simulation.shutDownDevicesWithoutEnergy:
-        row += f";{simulation.getDeadDeviceRatio():.2%}"
+        row += f";{simulation.getDeadDeviceRatio():.4f}"
     print(row)
