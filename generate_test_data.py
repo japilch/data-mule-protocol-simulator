@@ -1,10 +1,9 @@
-#generate_test_data.py
-#generuje komplet danych testowych (devices, messages, routes) dla zadanego scenariusza:
-#wiele urzadzen poruszajacych sie po obszarze, z czestymi spotkaniami i wiadomosciami
-#indywidualnymi/grupowymi o zroznicowanej dlugosci. Wszystkie parametry do skonfigurowania
-#znajduja sie w klasie Config nizej - edytuj je i uruchom skrypt, aby wygenerowac nowy zestaw.
+"""Generates sample input data (devices, messages, routes) used by application.py.
+
+Many devices move over the area with frequent meetings and send individual and group messages of
+varying length. Parameters are set in Config.
+"""
 import json
-import math
 import os
 import random
 from dataclasses import dataclass
@@ -12,165 +11,161 @@ from dataclasses import dataclass
 
 @dataclass
 class Config:
-    seed: int = 42  # ustaw na None, aby kazde uruchomienie dawalo inne dane
+    seed: int = 42  # None gives different data on every run
 
-    deviceCount: int = 100
-    groupCount: int = 10  # grupy sa przydzielane urzadzeniom w rownych, losowo wymieszanych porcjach
-    messageCount: int = 200
+    device_count: int = 100
+    group_count: int = 10  # devices are assigned to groups in equal, shuffled portions
+    message_count: int = 200
 
-    # obszar, po ktorym poruszaja sie urzadzenia (metry)
-    areaWidthM: float = 15000
-    areaHeightM: float = 15000
+    # area in metres
+    area_width_m: float = 15000
+    area_height_m: float = 15000
 
-    # trasy sa losowe, ale z zachowaniem "korytarzy": corridorCount wspolnych punktow
-    # kotwiczacych jest dzielonych przez wszystkie urzadzenia, co zwieksza szanse na spotkania
-    # mimo w pelni losowego ruchu
-    # jitter musi byc rzedu wielkosci radioRange (a nie calego obszaru), inaczej "korytarz" tylko
-    # zgrubnie zbliza urzadzenia (na setki metrow), a nie wprowadza ich faktycznie w zasieg radiowy
-    corridorCount: int = 5
-    corridorJitterM: float = 150  # maksymalne odchylenie punktu trasy od kotwicy korytarza
-    corridorWaypointProbability: float = 0.85  # szansa, ze dany punkt trasy bedzie przy korytarzu, a nie w pelni losowy
-    minWaypointsPerRoute: int = 6
-    maxWaypointsPerRoute: int = 14
+    # routes are random, but most waypoints lie near one of corridor_count shared anchors, which makes
+    # meetings more likely; the jitter must be comparable to the radio range to bring devices within range
+    corridor_count: int = 5
+    corridor_jitter_m: float = 150  # maximum distance of a waypoint from its anchor
+    corridor_waypoint_probability: float = 0.85  # probability that a waypoint lies near an anchor
+    min_waypoints_per_route: int = 6
+    max_waypoints_per_route: int = 14
 
-    speedMinMps: float = 0.8
-    speedMaxMps: float = 2.5
+    speed_min_mps: float = 0.8
+    speed_max_mps: float = 2.5
 
-    radioRangeMinM: float = 50
-    radioRangeMaxM: float = 150
+    radio_range_min_m: float = 50
+    radio_range_max_m: float = 150
 
-    scanIntervalMinMs: int = 100
-    scanIntervalMaxMs: int = 1000
-    scanDurationFractionMin: float = 0.1  # scanDuration jako fragment scanInterval
-    scanDurationFractionMax: float = 0.5
+    scan_interval_min_ms: int = 100
+    scan_interval_max_ms: int = 1000
+    scan_duration_fraction_min: float = 0.1  # scan_duration as a fraction of scan_interval
+    scan_duration_fraction_max: float = 0.5
 
-    advertisingIntervalMinMs: int = 100
-    advertisingIntervalMaxMs: int = 1000
+    advertising_interval_min_ms: int = 100
+    advertising_interval_max_ms: int = 1000
 
-    availableMemoryMinKb: int = 1000
-    availableMemoryMaxKb: int = 8000
+    available_memory_min_kb: int = 1000
+    available_memory_max_kb: int = 8000
 
-    batteryCapacityMinUah: int = 500000
-    batteryCapacityMaxUah: int = 3000000
+    battery_capacity_min_uah: int = 500000
+    battery_capacity_max_uah: int = 3000000
 
-    radioOffConsumptionMin: float = 0.05
-    radioOffConsumptionMax: float = 0.3
-    sendingConsumptionMin: float = 6.0
-    sendingConsumptionMax: float = 15.0
-    receivingConsumptionMin: float = 3.0
-    receivingConsumptionMax: float = 8.0
+    radio_off_consumption_min: float = 0.05
+    radio_off_consumption_max: float = 0.3
+    sending_consumption_min: float = 6.0
+    sending_consumption_max: float = 15.0
+    receiving_consumption_min: float = 3.0
+    receiving_consumption_max: float = 8.0
 
-    transferSpeedMinKbps: int = 60000
-    transferSpeedMaxKbps: int = 120000
+    transfer_speed_min_kbps: int = 60000
+    transfer_speed_max_kbps: int = 120000
 
-    individualMessageRatio: float = 0.7  # pozostale wiadomosci sa adresowane do grup
-    minMessageLengthBytes: int = 20
-    maxMessageLengthBytes: int = 2000
+    individual_message_ratio: float = 0.7  # the remaining messages are addressed to groups
+    min_message_length_bytes: int = 20
+    max_message_length_bytes: int = 2000
 
-    # availableFrom wiadomosci jest losowany rownomiernie w [0, simulationDurationS*messageTimeWindowFraction],
-    # a nie na calej dlugosci symulacji - wiadomosci maja wiec zostac zglaszane glownie na starcie,
-    # zostawiajac reszte czasu symulacji na ich dostarczenie i potwierdzenie
-    simulationDurationS: int = 7200
-    messageTimeWindowFraction: float = 0.3
+    # availableFrom is drawn uniformly from the first message_time_window_fraction of the simulation,
+    # leaving the rest of the time for delivery and acknowledgement
+    simulation_duration_s: int = 7200
+    message_time_window_fraction: float = 0.3
 
-    devicesOutputPath: str = "data/devices/devices_generated.json"
-    messagesOutputPath: str = "data/messages/messages_generated.json"
-    routesOutputDir: str = "data/routes/generated"
+    devices_output_path: str = "data/devices/devices_generated.json"
+    messages_output_path: str = "data/messages/messages_generated.json"
+    routes_output_dir: str = "data/routes/generated"
 
 
-def generateCorridorAnchors(rng, config):
+def generate_corridor_anchors(rng, config):
     return [
-        [rng.uniform(0, config.areaWidthM), rng.uniform(0, config.areaHeightM)]
-        for _ in range(config.corridorCount)
+        [rng.uniform(0, config.area_width_m), rng.uniform(0, config.area_height_m)]
+        for _ in range(config.corridor_count)
     ]
 
 
-def generateRoutePoints(rng, config, corridorAnchors):
-    waypointCount = rng.randint(config.minWaypointsPerRoute, config.maxWaypointsPerRoute)
+def generate_route_points(rng, config, corridor_anchors):
+    waypoint_count = rng.randint(config.min_waypoints_per_route, config.max_waypoints_per_route)
     points = []
 
-    for _ in range(waypointCount):
-        if rng.random() < config.corridorWaypointProbability:
-            anchorX, anchorY = rng.choice(corridorAnchors)
-            x = anchorX + rng.uniform(-config.corridorJitterM, config.corridorJitterM)
-            y = anchorY + rng.uniform(-config.corridorJitterM, config.corridorJitterM)
+    for _ in range(waypoint_count):
+        if rng.random() < config.corridor_waypoint_probability:
+            anchor_x, anchor_y = rng.choice(corridor_anchors)
+            x = anchor_x + rng.uniform(-config.corridor_jitter_m, config.corridor_jitter_m)
+            y = anchor_y + rng.uniform(-config.corridor_jitter_m, config.corridor_jitter_m)
         else:
-            x = rng.uniform(0, config.areaWidthM)
-            y = rng.uniform(0, config.areaHeightM)
+            x = rng.uniform(0, config.area_width_m)
+            y = rng.uniform(0, config.area_height_m)
 
-        x = min(max(x, 0), config.areaWidthM)
-        y = min(max(y, 0), config.areaHeightM)
+        x = min(max(x, 0), config.area_width_m)
+        y = min(max(y, 0), config.area_height_m)
         points.append([round(x, 1), round(y, 1)])
 
     return points
 
 
-def assignGroups(rng, config, deviceAddresses):
-    shuffledAddresses = deviceAddresses[:]
-    rng.shuffle(shuffledAddresses)
+def assign_groups(rng, config, device_addresses):
+    shuffled_addresses = device_addresses[:]
+    rng.shuffle(shuffled_addresses)
 
-    groupByAddress = {}
-    for index, address in enumerate(shuffledAddresses):
-        groupByAddress[address] = (index % config.groupCount) + 1
+    group_by_address = {}
+    for index, address in enumerate(shuffled_addresses):
+        group_by_address[address] = (index % config.group_count) + 1
 
-    return groupByAddress
+    return group_by_address
 
 
-def generateDevices(rng, config, corridorAnchors):
-    deviceAddresses = list(range(1, config.deviceCount + 1))
-    groupByAddress = assignGroups(rng, config, deviceAddresses)
+def generate_devices(rng, config, corridor_anchors):
+    device_addresses = list(range(1, config.device_count + 1))
+    group_by_address = assign_groups(rng, config, device_addresses)
 
-    os.makedirs(config.routesOutputDir, exist_ok=True)
+    os.makedirs(config.routes_output_dir, exist_ok=True)
 
     devices = []
-    for address in deviceAddresses:
-        routePoints = generateRoutePoints(rng, config, corridorAnchors)
-        routeFilePath = f"{config.routesOutputDir}/route_device_{address}.json"
-        with open(routeFilePath, 'w', encoding='utf-8') as f:
-            json.dump({"route": routePoints}, f, indent=2)
+    for address in device_addresses:
+        route_points = generate_route_points(rng, config, corridor_anchors)
+        route_file_path = f"{config.routes_output_dir}/route_device_{address}.json"
+        with open(route_file_path, 'w', encoding='utf-8') as f:
+            json.dump({"route": route_points}, f, indent=2)
 
-        scanInterval = rng.randint(config.scanIntervalMinMs, config.scanIntervalMaxMs)
-        scanDurationFraction = rng.uniform(config.scanDurationFractionMin, config.scanDurationFractionMax)
+        scan_interval = rng.randint(config.scan_interval_min_ms, config.scan_interval_max_ms)
+        scan_duration_fraction = rng.uniform(config.scan_duration_fraction_min, config.scan_duration_fraction_max)
 
         devices.append({
             "address": address,
-            "groupAddress": groupByAddress[address],
-            "routeFilePath": routeFilePath,
-            "speed": round(rng.uniform(config.speedMinMps, config.speedMaxMps), 2),
-            "availableMemory": rng.randint(config.availableMemoryMinKb, config.availableMemoryMaxKb),
-            "batteryCapacity": rng.randint(config.batteryCapacityMinUah, config.batteryCapacityMaxUah),
-            "radioOffPowerConsumption": round(rng.uniform(config.radioOffConsumptionMin, config.radioOffConsumptionMax), 3),
-            "sendingPowerConsumption": round(rng.uniform(config.sendingConsumptionMin, config.sendingConsumptionMax), 2),
-            "receivingPowerConsumption": round(rng.uniform(config.receivingConsumptionMin, config.receivingConsumptionMax), 2),
-            "radioRange": round(rng.uniform(config.radioRangeMinM, config.radioRangeMaxM), 1),
-            "scanInterval": scanInterval,
-            "scanDuration": max(1, round(scanInterval * scanDurationFraction)),
-            "advertisingInterval": rng.randint(config.advertisingIntervalMinMs, config.advertisingIntervalMaxMs),
-            "transferSpeed": rng.randint(config.transferSpeedMinKbps, config.transferSpeedMaxKbps),
+            "groupAddress": group_by_address[address],
+            "routeFilePath": route_file_path,
+            "speed": round(rng.uniform(config.speed_min_mps, config.speed_max_mps), 2),
+            "availableMemory": rng.randint(config.available_memory_min_kb, config.available_memory_max_kb),
+            "batteryCapacity": rng.randint(config.battery_capacity_min_uah, config.battery_capacity_max_uah),
+            "radioOffPowerConsumption": round(rng.uniform(config.radio_off_consumption_min, config.radio_off_consumption_max), 3),
+            "sendingPowerConsumption": round(rng.uniform(config.sending_consumption_min, config.sending_consumption_max), 2),
+            "receivingPowerConsumption": round(rng.uniform(config.receiving_consumption_min, config.receiving_consumption_max), 2),
+            "radioRange": round(rng.uniform(config.radio_range_min_m, config.radio_range_max_m), 1),
+            "scanInterval": scan_interval,
+            "scanDuration": max(1, round(scan_interval * scan_duration_fraction)),
+            "advertisingInterval": rng.randint(config.advertising_interval_min_ms, config.advertising_interval_max_ms),
+            "transferSpeed": rng.randint(config.transfer_speed_min_kbps, config.transfer_speed_max_kbps),
         })
 
-    return devices, deviceAddresses, sorted(set(groupByAddress.values()))
+    return devices, device_addresses, sorted(set(group_by_address.values()))
 
 
-def generateMessages(rng, config, deviceAddresses, groupAddresses):
-    timeWindowMs = config.simulationDurationS * 1000 * config.messageTimeWindowFraction
+def generate_messages(rng, config, device_addresses, group_addresses):
+    time_window_ms = config.simulation_duration_s * 1000 * config.message_time_window_fraction
 
     messages = []
-    for _ in range(config.messageCount):
-        senderAddress = rng.choice(deviceAddresses)
-        isRecipientGroup = rng.random() >= config.individualMessageRatio
+    for _ in range(config.message_count):
+        sender_address = rng.choice(device_addresses)
+        is_recipient_group = rng.random() >= config.individual_message_ratio
 
-        if isRecipientGroup:
-            recipientAddress = rng.choice(groupAddresses)
+        if is_recipient_group:
+            recipient_address = rng.choice(group_addresses)
         else:
-            recipientAddress = rng.choice([a for a in deviceAddresses if a != senderAddress])
+            recipient_address = rng.choice([a for a in device_addresses if a != sender_address])
 
         messages.append({
-            "senderAddress": senderAddress,
-            "recipientAddress": recipientAddress,
-            "isRecipientGroup": isRecipientGroup,
-            "availableFrom": round(rng.uniform(0, timeWindowMs)),
-            "length": rng.randint(config.minMessageLengthBytes, config.maxMessageLengthBytes),
+            "senderAddress": sender_address,
+            "recipientAddress": recipient_address,
+            "isRecipientGroup": is_recipient_group,
+            "availableFrom": round(rng.uniform(0, time_window_ms)),
+            "length": rng.randint(config.min_message_length_bytes, config.max_message_length_bytes),
         })
 
     return messages
@@ -180,23 +175,23 @@ def main():
     config = Config()
     rng = random.Random(config.seed)
 
-    corridorAnchors = generateCorridorAnchors(rng, config)
-    devices, deviceAddresses, groupAddresses = generateDevices(rng, config, corridorAnchors)
-    messages = generateMessages(rng, config, deviceAddresses, groupAddresses)
+    corridor_anchors = generate_corridor_anchors(rng, config)
+    devices, device_addresses, group_addresses = generate_devices(rng, config, corridor_anchors)
+    messages = generate_messages(rng, config, device_addresses, group_addresses)
 
-    os.makedirs(os.path.dirname(config.devicesOutputPath), exist_ok=True)
-    os.makedirs(os.path.dirname(config.messagesOutputPath), exist_ok=True)
+    os.makedirs(os.path.dirname(config.devices_output_path), exist_ok=True)
+    os.makedirs(os.path.dirname(config.messages_output_path), exist_ok=True)
 
-    with open(config.devicesOutputPath, 'w', encoding='utf-8') as f:
+    with open(config.devices_output_path, 'w', encoding='utf-8') as f:
         json.dump(devices, f, indent=2)
-    with open(config.messagesOutputPath, 'w', encoding='utf-8') as f:
+    with open(config.messages_output_path, 'w', encoding='utf-8') as f:
         json.dump(messages, f, indent=2)
 
-    individualCount = sum(1 for m in messages if not m["isRecipientGroup"])
-    print(f"Wygenerowano {len(devices)} urzadzen w {len(groupAddresses)} grupach -> {config.devicesOutputPath}")
-    print(f"Wygenerowano {len(messages)} wiadomosci ({individualCount} indywidualnych, "
-          f"{len(messages) - individualCount} grupowych) -> {config.messagesOutputPath}")
-    print(f"Pliki trasy zapisano w {config.routesOutputDir}/")
+    individual_count = sum(1 for m in messages if not m["isRecipientGroup"])
+    print(f"Wygenerowano {len(devices)} urzadzen w {len(group_addresses)} grupach -> {config.devices_output_path}")
+    print(f"Wygenerowano {len(messages)} wiadomosci ({individual_count} indywidualnych, "
+          f"{len(messages) - individual_count} grupowych) -> {config.messages_output_path}")
+    print(f"Pliki trasy zapisano w {config.routes_output_dir}/")
 
 
 if __name__ == "__main__":

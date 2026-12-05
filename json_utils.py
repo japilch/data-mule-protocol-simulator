@@ -1,10 +1,11 @@
-#jsonUtils.py
+"""Reading JSON input files."""
 import json
 
-def readJsonFromFile(filepath):
+
+def read_json_from_file(filepath):
     try:
         with open(filepath, 'r', encoding='utf-8') as f:
-            jsonData = json.load(f)
+            json_data = json.load(f)
     except FileNotFoundError:
         print(f"Error: File '{filepath}' not found.")
         raise
@@ -12,4 +13,4 @@ def readJsonFromFile(filepath):
         print(f"Error: Invalid JSON format in file '{filepath}'.")
         print(f"Details: {e}")
         raise
-    return jsonData
+    return json_data

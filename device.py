@@ -1,24 +1,25 @@
+"""A single device (network node) and its local protocol logic."""
 import math
 
 
-#sprawdza, czy packet jest zaadresowany bezposrednio do device - indywidualnie (packet.recipientAddress
-#== device.address) albo do jego grupy (packet.recipientAddress == device.groupAddress). Pakiety zaadresowane
-#bezposrednio do kogos moga byc obslugiwane wylacznie w etapie 3 (bezposrednie dostarczanie) - kolejne etapy
-#(sprayowanie, optymalizacja) nigdy nie powinny ich dotykac, nawet jesli etap 3 nie zdolal ich dostarczyc
-#(np. z powodu pamieci albo rejestru odebranych)
-def isAddressedDirectlyTo(packet, device):
-    if packet.isRecipientGroup:
-        return packet.recipientAddress == device.groupAddress
-    return packet.recipientAddress == device.address
+def is_addressed_directly_to(packet, device):
+    """True if the packet is addressed to the device itself or to its group.
+
+    Such packets are handled only by the direct delivery stage (stage 3); spraying and the optimization
+    phase never touch them, even if stage 3 failed to deliver them.
+    """
+    if packet.is_recipient_group:
+        return packet.recipient_address == device.group_address
+    return packet.recipient_address == device.address
 
 
-#liczy udzial adresu (urzadzenia lub grupy) w buforze ostatnio widzianych (lastMetDevices/lastMetGroups) -
-#patrz getOneTokenPackets. Mianownikiem jest rozmiar bufora (useBufferOccupancy=False, domyslne, dotychczasowe
-#zachowanie) albo jego faktyczna zajetosc, czyli liczba wpisow jeszcze nie-None (useBufferOccupancy=True) -
-#np. przy buforze o rozmiarze 250, w ktorym zapisano jak dotad tylko 100 spotkan, mianownikiem jest 100, nie
-#250. Gdy zajetosc wynosi 0 (bufor jeszcze zupelnie pusty), zwraca 0.0, by uniknac dzielenia przez zero
-def lastMetRatio(buffer, size, address, useBufferOccupancy):
-    denominator = size - buffer.count(None) if useBufferOccupancy else size
+def last_met_ratio(buffer, size, address, use_buffer_occupancy):
+    """Share of the address in a last-met buffer (last_met_devices / last_met_groups).
+
+    The denominator is the buffer size or, with use_buffer_occupancy, the number of filled entries.
+    Returns 0.0 for an empty buffer.
+    """
+    denominator = size - buffer.count(None) if use_buffer_occupancy else size
     if denominator == 0:
         return 0.0
     return buffer.count(address) / denominator
@@ -27,457 +28,381 @@ def lastMetRatio(buffer, size, address, useBufferOccupancy):
 class Device:
     def __init__(self,
                  address,
-                 groupAddress,
-                 speed,  # in meters per second
-                 availableMemory,  # in kilobytes
-                 batteryCapacity,  # in microamperehours
-                 radioOffPowerConsumption,  # in microamperehours
-                 sendingPowerConsumption,  # in microamperehours
-                 receivingPowerConsumption,  # in microamperehours
-                 radioRange,  # in meters
-                 scanInterval,
-                 scanDuration,
-                 advertisingInterval,
-                 routePoints,
+                 group_address,
+                 speed,  # m/s
+                 available_memory,  # bytes (the input file gives kilobytes, see Simulation.add_devices_from_file)
+                 battery_capacity,  # uAh
+                 radio_off_power_consumption,  # uAh per second
+                 sending_power_consumption,  # uAh per second
+                 receiving_power_consumption,  # uAh per second
+                 radio_range,  # m
+                 scan_interval,  # ms
+                 scan_duration,  # ms
+                 advertising_interval,  # ms
+                 route_points,
                  packets,
-                 transferSpeed,
-                 verticeNumber=0,
-                 edgePosition=0,
-                 lastMetDevicesSize=250,
-                 lastMetGroupsSize=500,
-                 receivedRegisterSize=250,
-                 lowPriorityTokensThreshold=2,
-                 singleAdvertisingConsumption=0.2,  # w mikroamperogodzinach, koszt jednego (punktowego) rozgloszenia
-                 losesEnergy=True,  # czy urzadzenie moze wyczerpac baterie (patrz hasRunOutOfEnergy)
+                 transfer_speed,  # bytes/ms
+                 vertex_index=0,
+                 edge_position=0,
+                 last_met_devices_size=250,
+                 last_met_groups_size=500,
+                 received_register_size=250,
+                 low_priority_tokens_threshold=2,
+                 single_advertising_consumption=0.2,  # uAh per single advertisement
+                 loses_energy=True,  # whether the battery can run out (see has_run_out_of_energy)
                  ):
         self.address = address
-        self.groupAddress = groupAddress
+        self.group_address = group_address
         self.speed = speed
-        self.availableMemory = availableMemory
-        self.batteryCapacity = batteryCapacity
-        self.radioOffPowerConsumption = radioOffPowerConsumption
-        self.sendingPowerConsumption = sendingPowerConsumption
-        self.receivingPowerConsumption = receivingPowerConsumption
-        self.scanInterval = scanInterval
-        self.scanDuration = scanDuration
-        self.advertisingInterval = advertisingInterval
-        self.radioRange = radioRange
-        self.routePoints = routePoints
+        self.available_memory = available_memory
+        self.battery_capacity = battery_capacity
+        self.radio_off_power_consumption = radio_off_power_consumption
+        self.sending_power_consumption = sending_power_consumption
+        self.receiving_power_consumption = receiving_power_consumption
+        self.scan_interval = scan_interval
+        self.scan_duration = scan_duration
+        self.advertising_interval = advertising_interval
+        self.radio_range = radio_range
+        self.route_points = route_points
         self.packets = packets
-        # wlasne wiadomosci urzadzenia, ktore jeszcze nie stały się dostępne (availableFrom > aktualny czas) -
-        # czekaja tutaj, a nie w self.packets, zeby nie liczyc sie do zajetosci pamieci, zanim faktycznie
-        # zostana przyjete przez admitScheduledMessages (patrz tam oraz Simulation.admitScheduledMessages
-        # i addDevicesFromFile, ktore to pole wypelnia)
-        self.scheduledPackets = []
-        self.transferSpeed = transferSpeed
-        self.verticeNumber = verticeNumber
-        self.edgePosition = edgePosition
-        self.singleAdvertisingConsumption = singleAdvertisingConsumption
-        self.losesEnergy = losesEnergy
-        self.busyUntil = -1
+        # own messages that are not available yet; they do not occupy memory until admitted
+        # (see admit_scheduled_messages)
+        self.scheduled_packets = []
+        self.transfer_speed = transfer_speed
+        self.vertex_index = vertex_index
+        self.edge_position = edge_position
+        self.single_advertising_consumption = single_advertising_consumption
+        self.loses_energy = loses_energy
+        self.busy_until = -1
 
-        # zuzycie energii skumulowane od t=0 symulacji, w mikroamperogodzinach
-        self.consumedPower = 0.0
+        # energy consumed since t=0, in uAh
+        self.consumed_power = 0.0
 
-        # suma bajtow wyslanych/odebranych przez to urzadzenie od t=0 symulacji (patrz
-        # Simulation.chargeTransmissionEnergy) - prostsza, mniej "naciagana" alternatywa/dopelnienie
-        # metryk energetycznych
-        self.bytesSent = 0
-        self.bytesReceived = 0
+        # bytes sent/received since t=0 (see Simulation.charge_transmission_energy)
+        self.bytes_sent = 0
+        self.bytes_received = 0
 
-        # ostatni moment (ms), do ktorego koszt bazowy (skanowanie/rozglaszanie/radio wylaczone) zostal
-        # doliczony do consumedPower - patrz Simulation._accrueBaselineEnergy
-        self.lastEnergyUpdateTime = 0
+        # time (ms) up to which the baseline energy cost has been charged
+        # (see Simulation._accrue_baseline_energy)
+        self.last_energy_update_time = 0
 
-        # miejsce zajete przez pakiety, ktore beda przeslane w trakcie trwajacej wymiany,
-        # a ktorych symulator nie musi fizycznie trzymac w self.packets (patrz consumeMemory/freeMemory)
-        self.reservedMemory = 0
+        # memory reserved for the ongoing exchange (offers, requests, info packets),
+        # which is not stored in self.packets (see consume_memory/free_memory)
+        self.reserved_memory = 0
 
-        # pakiety z tokensAmount ponizej lub rownym tej wartosci moga zostac usuniete,
-        # jesli trzeba zrobic miejsce na nowo przychodzacy pakiet
-        self.lowPriorityTokensThreshold = lowPriorityTokensThreshold
+        # packets with tokens_amount below this value may be removed to make room for a new packet
+        self.low_priority_tokens_threshold = low_priority_tokens_threshold
 
-        # bufory okrezne z adresami ostatnio napotkanych urzadzen/grup, uzywane do wyznaczania,
-        # ktore urzadzenie jest lepszym nosicielem dla pakietow z jednym tokenem (patrz recordMeeting, getOneTokenPackets)
-        self.lastMetDevicesSize = lastMetDevicesSize
-        self.lastMetGroupsSize = lastMetGroupsSize
-        self.lastMetDevices = [None] * lastMetDevicesSize
-        self.lastMetGroups = [None] * lastMetGroupsSize
-        self.lastMetDevicesWriteIndex = 0
-        self.lastMetGroupsWriteIndex = 0
+        # circular buffers of recently met device/group addresses, used to choose the better
+        # carrier of one-token packets (see record_meeting, get_one_token_packets)
+        self.last_met_devices_size = last_met_devices_size
+        self.last_met_groups_size = last_met_groups_size
+        self.last_met_devices = [None] * last_met_devices_size
+        self.last_met_groups = [None] * last_met_groups_size
+        self.last_met_devices_write_index = 0
+        self.last_met_groups_write_index = 0
 
-        # bufor okrezny (senderAddress, ID) pakietow, ktore to urzadzenie juz odebralo jako finalny adresat
-        # (patrz Simulation.receiveAndAcknowledge) - uzywany do tego, by nie wnioskowac ponownie o pakiet,
-        # ktorego dane urzadzenie juz nie posiada, ale ktory juz raz odebrało i skonsumowało. Jak kazdy
-        # bufor okrezny, chroni tylko w granicach receivedRegisterSize ostatnio odebranych pakietow -
-        # starszy wpis moze zostac nadpisany i wtedy ochrona przed duplikatem dla niego przepada
-        self.receivedRegisterSize = receivedRegisterSize
-        self.receivedRegister = [None] * receivedRegisterSize
-        self.receivedRegisterWriteIndex = 0
+        # circular buffer of (sender_address, id) of packets already received as the final recipient,
+        # so they are not requested again; protects only the last received_register_size packets
+        self.received_register_size = received_register_size
+        self.received_register = [None] * received_register_size
+        self.received_register_write_index = 0
 
-        # ID przydzielane nowym pakietom tworzonym przez to urzadzenie w trakcie symulacji (np. nosnikom
-        # potwierdzen) - para (self.address, ID) musi pozostac unikalna, wiec addDevicesFromFile ustawia to
-        # pole na pierwsza wolna wartosc po wczytaniu wiadomosci z pliku
-        self.nextPacketID = 1
+        # id for packets created by this device during the simulation (e.g. acknowledgement carriers);
+        # Simulation.add_devices_from_file sets it to the first id not used by messages from the file
+        self.next_packet_id = 1
 
-    #urzadzenie z losesEnergy=False (domyslnie) ma efektywnie nieograniczona baterie - nigdy nie uznaje
-    #sie za wyczerpane, mimo ze consumedPower rosnie normalnie. Dla losesEnergy=True wyczerpanie to
-    #consumedPower >= batteryCapacity. Samo wyczerpanie nic jeszcze nie robi - to Simulation
-    #(shutDownDevicesWithoutEnergy) decyduje, czy wyczerpane urzadzenie przestaje sie komunikowac
-    def hasRunOutOfEnergy(self):
-        return self.losesEnergy and self.consumedPower >= self.batteryCapacity
+    def has_run_out_of_energy(self):
+        """A device with loses_energy=False never runs out. The consequences are decided by
+        Simulation.shut_down_devices_without_energy."""
+        return self.loses_energy and self.consumed_power >= self.battery_capacity
 
-    #moves device to a place it should be after time provided in miliseconds, can hop thorugh multiple waypoints
     def move(self, time):
-        reachableDistance = self.speed * time / 1000.0
+        """Moves the device along its route by the distance covered in time ms (may pass several waypoints)."""
+        reachable_distance = self.speed * time / 1000.0
 
-        while reachableDistance > 0:
-            nextVerticeNumber = (self.verticeNumber + 1) % len(self.routePoints)
-            p1 = self.routePoints[self.verticeNumber]
-            p2 = self.routePoints[nextVerticeNumber]
+        while reachable_distance > 0:
+            next_vertex_index = (self.vertex_index + 1) % len(self.route_points)
+            p1 = self.route_points[self.vertex_index]
+            p2 = self.route_points[next_vertex_index]
 
-            edgeLength = math.sqrt(pow((p2[0] - p1[0]), 2) + pow((p2[1] - p1[1]), 2))
+            edge_length = math.sqrt(pow((p2[0] - p1[0]), 2) + pow((p2[1] - p1[1]), 2))
 
-            distanceLeftOnEdge = edgeLength * (1.0 - self.edgePosition)
+            distance_left_on_edge = edge_length * (1.0 - self.edge_position)
 
-            if reachableDistance >= distanceLeftOnEdge:
-                reachableDistance -= distanceLeftOnEdge
-                self.verticeNumber = nextVerticeNumber
-                self.edgePosition = 0.0
+            if reachable_distance >= distance_left_on_edge:
+                reachable_distance -= distance_left_on_edge
+                self.vertex_index = next_vertex_index
+                self.edge_position = 0.0
             else:
-                self.edgePosition = self.edgePosition + (reachableDistance / edgeLength) if edgeLength > 0 else 0
-                reachableDistance = 0
+                self.edge_position = self.edge_position + (reachable_distance / edge_length) if edge_length > 0 else 0
+                reachable_distance = 0
 
+    def get_coordinates(self):
+        next_vertex_index = (self.vertex_index + 1) % len(self.route_points)
+        x_vector = self.route_points[next_vertex_index][0] - self.route_points[self.vertex_index][0]
+        y_vector = self.route_points[next_vertex_index][1] - self.route_points[self.vertex_index][1]
+        return [self.route_points[self.vertex_index][0] + x_vector * self.edge_position,
+                self.route_points[self.vertex_index][1] + y_vector * self.edge_position]
 
-    def getCoordinates(self):
-        nextVerticeNumber = (self.verticeNumber + 1) % len(self.routePoints)
-        xVector = self.routePoints[nextVerticeNumber][0] - self.routePoints[self.verticeNumber][0]
-        yVector = self.routePoints[nextVerticeNumber][1] - self.routePoints[self.verticeNumber][1]
-        return [self.routePoints[self.verticeNumber][0] + xVector * self.edgePosition,
-                self.routePoints[self.verticeNumber][1] + yVector * self.edgePosition]
+    def get_coordinates_after_time(self, elapsed_time):
+        """Like move() followed by get_coordinates(), but without changing the device state."""
+        reachable_distance = self.speed * elapsed_time / 1000.0
+        vertex_index = self.vertex_index
+        edge_position = self.edge_position
 
+        while reachable_distance > 0:
+            next_vertex_index = (vertex_index + 1) % len(self.route_points)
+            p1 = self.route_points[vertex_index]
+            p2 = self.route_points[next_vertex_index]
 
-    #to samo, co move(time) + getCoordinates(), ale NIE zmienia stanu urzadzenia (nie dotyka
-    #verticeNumber/edgePosition) - liczy tylko, gdzie urzadzenie BYLOBY po danym czasie. Uzywane tam,
-    #gdzie trzeba "podpytac" o wiele hipotetycznych pozycji w czasie bez faktycznego przesuwania
-    #urzadzenia (patrz Simulation.getSortedContactMoments)
-    def getCoordinatesAfterTime(self, elapsedTime):
-        reachableDistance = self.speed * elapsedTime / 1000.0
-        verticeNumber = self.verticeNumber
-        edgePosition = self.edgePosition
+            edge_length = math.sqrt(pow((p2[0] - p1[0]), 2) + pow((p2[1] - p1[1]), 2))
 
-        while reachableDistance > 0:
-            nextVerticeNumber = (verticeNumber + 1) % len(self.routePoints)
-            p1 = self.routePoints[verticeNumber]
-            p2 = self.routePoints[nextVerticeNumber]
+            distance_left_on_edge = edge_length * (1.0 - edge_position)
 
-            edgeLength = math.sqrt(pow((p2[0] - p1[0]), 2) + pow((p2[1] - p1[1]), 2))
-
-            distanceLeftOnEdge = edgeLength * (1.0 - edgePosition)
-
-            if reachableDistance >= distanceLeftOnEdge:
-                reachableDistance -= distanceLeftOnEdge
-                verticeNumber = nextVerticeNumber
-                edgePosition = 0.0
+            if reachable_distance >= distance_left_on_edge:
+                reachable_distance -= distance_left_on_edge
+                vertex_index = next_vertex_index
+                edge_position = 0.0
             else:
-                edgePosition = edgePosition + (reachableDistance / edgeLength) if edgeLength > 0 else 0
-                reachableDistance = 0
+                edge_position = edge_position + (reachable_distance / edge_length) if edge_length > 0 else 0
+                reachable_distance = 0
 
-        nextVerticeNumber = (verticeNumber + 1) % len(self.routePoints)
-        xVector = self.routePoints[nextVerticeNumber][0] - self.routePoints[verticeNumber][0]
-        yVector = self.routePoints[nextVerticeNumber][1] - self.routePoints[verticeNumber][1]
-        return [self.routePoints[verticeNumber][0] + xVector * edgePosition,
-                self.routePoints[verticeNumber][1] + yVector * edgePosition]
+        next_vertex_index = (vertex_index + 1) % len(self.route_points)
+        x_vector = self.route_points[next_vertex_index][0] - self.route_points[vertex_index][0]
+        y_vector = self.route_points[next_vertex_index][1] - self.route_points[vertex_index][1]
+        return [self.route_points[vertex_index][0] + x_vector * edge_position,
+                self.route_points[vertex_index][1] + y_vector * edge_position]
 
+    def get_first_advertisement_time_after(self, time_start):
+        """First advertisement time >= time_start; all devices count advertisements from t=0."""
+        return math.ceil(time_start / self.advertising_interval) * self.advertising_interval
 
-    def print(self):
-        for variable, value in vars(self).items():
-            print(f"{variable} = {value}")
+    def is_time_in_scanning_window(self, time):
+        position_in_cycle = time % self.scan_interval
+        return position_in_cycle < self.scan_duration
 
-
-    def printCoordinates(self):
-        coordinates = self.getCoordinates()
-        print("device ", self.address, "x: ", coordinates[0], "y: ", coordinates[1])
-
-
-    def sortPacketsByAvailabilityTime(self):
-        self.packets.sort(key=lambda packet: packet.availableFrom)
-
-
-    #zwraca pierwszy moment >= timeStart, w ktorym urzadzenie wysyla advertisement
-    #zaklada, ze wszystkie urzadzenia licza advertisementy od globalnego czasu 0
-    def getFirstAdvertisementTimeAfter(self, timeStart):
-        return math.ceil(timeStart / self.advertisingInterval) * self.advertisingInterval
-
-
-    #sprawdza, czy w danym momencie urzadzenie ma wlaczone skanowanie
-    def isTimeInScanningWindows(self, time):
-        positionInCycle = time % self.scanInterval
-        return positionInCycle < self.scanDuration
-
-
-    #zwraca wlasne pakiety zaadresowane bezposrednio do recipientAddress, ktore sa juz dostepne
-    #(availableFrom <= currentTime), posortowane malejaco po liczbie tokenow
-    def getPacketsAddressedTo(self, recipientAddress, currentTime):
+    def get_packets_addressed_to(self, recipient_address, current_time):
+        """Available own individual packets addressed to recipient_address, most tokens first."""
         packets = [packet for packet in self.packets
-                   if not packet.isRecipientGroup
-                   and packet.recipientAddress == recipientAddress
-                   and packet.availableFrom <= currentTime]
-        packets.sort(key=lambda packet: packet.tokensAmount, reverse=True)
+                   if not packet.is_recipient_group
+                   and packet.recipient_address == recipient_address
+                   and packet.available_from <= current_time]
+        packets.sort(key=lambda packet: packet.tokens_amount, reverse=True)
         return packets
 
-
-    #jak getPacketsAddressedTo, ale dla pakietow grupowych zaadresowanych do groupAddress - sortowane
-    #rosnaco (a nie malejaco) po liczbie tokenow, bo etap 3b oferuje pakiety grupowe od najmniejszej
-    #liczby tokenow (patrz exchangeMessages); dzieki temu, jesli oferta zostanie obcieta do MTU
-    #(capRecordsToMtu), to wlasnie te pakiety przetrwaja obciecie
-    def getPacketsAddressedToGroup(self, groupAddress, currentTime):
+    def get_packets_addressed_to_group(self, group_address, current_time):
+        """Available own group packets addressed to group_address, fewest tokens first
+        (stage 3b offers them in this order, so they survive truncation to the MTU)."""
         packets = [packet for packet in self.packets
-                   if packet.isRecipientGroup
-                   and packet.recipientAddress == groupAddress
-                   and packet.availableFrom <= currentTime]
-        packets.sort(key=lambda packet: packet.tokensAmount)
+                   if packet.is_recipient_group
+                   and packet.recipient_address == group_address
+                   and packet.available_from <= current_time]
+        packets.sort(key=lambda packet: packet.tokens_amount)
         return packets
 
+    def get_available_memory(self, current_time):
+        """Free memory in bytes: capacity minus stored packets and memory reserved for the ongoing exchange."""
+        used_by_packets = 0
 
-    #ile bajtow wolnej pamieci ma urzadzenie: pojemnosc pomniejszona o pakiety faktycznie przechowywane
-    #oraz o pamiec zarezerwowana (jeszcze) nie na fizyczne pakiety, a na trwajaca wymiane (patrz consumeMemory/freeMemory)
-    def getAvailableMemory(self, currentTime):
-        usedByPackets = 0
-
-        #pakiety, które będą dostępne dopiero w przyszłości także mogą się znaleźć w packets, dlatego trzeba je odfiltrować
+        # packets that become available only in the future are not counted
         for packet in self.packets:
-            if packet.availableFrom <= currentTime:
-                usedByPackets += packet.getTransmissionLength()
-        return self.availableMemory - usedByPackets - self.reservedMemory
+            if packet.available_from <= current_time:
+                used_by_packets += packet.get_transmission_length()
+        return self.available_memory - used_by_packets - self.reserved_memory
 
+    def consume_memory(self, amount):
+        self.reserved_memory += amount
 
-    def consumeMemory(self, amount):
-        self.reservedMemory += amount
+    def free_memory(self, amount):
+        self.reserved_memory -= amount
 
+    def add_packet_if_memory_available(self, packet, current_time, is_removing_allowed, check_feasibility_before_removing=True,
+                                       protected_address=None, protected_group_address=None):
+        """Stores the packet, available from current_time, if it fits in memory.
 
-    def freeMemory(self, amount):
-        self.reservedMemory -= amount
+        If it does not fit, low priority packets (tokens_amount below low_priority_tokens_threshold) may be
+        removed, fewest tokens first. Packets addressed to protected_address or protected_group_address
+        (the current communication partner) are never removed. With check_feasibility_before_removing,
+        packets are removed only if removing all candidates frees enough space; otherwise they are removed
+        one by one until the packet fits or no candidates are left. A packet that still does not fit is lost.
 
+        Returns (was_added, evicted_packets), where evicted_packets is a list of (index, packet) pairs,
+        so the caller can undo the call.
+        """
+        packet_length = packet.get_transmission_length()
+        evicted_packets = []
 
-    #probuje dodac pakiet do pamieci urzadzenia. Jesli nie miesci sie od razu, probuje zwolnic miejsce
-    #usuwajac pakiety o niskim priorytecie (tokensAmount <= lowPriorityTokensThreshold). Pakiety adresowane
-    #do urzadzenia protectedAddress lub do jego grupy protectedGroupAddress (czyli do urzadzenia, z ktorym
-    #wlasnie trwa komunikacja) nie sa usuwane w ten sposob, bo moga byc jeszcze potrzebne do przekazania
-    #wlasnie temu urzadzeniu w tej samej turze. Jesli mimo to nie ma miejsca, pakiet przepada. Pakiet staje
-    #sie dostepny (do dalszego przesylania) od currentTime.
-    #checkFeasibilityBeforeRemoving (patrz Simulation.checkEvictionFeasibilityBeforeRemoving) decyduje o
-    #strategii usuwania: True - najpierw sprawdzamy, czy usuniecie wszystkich dozwolonych pakietow w ogole
-    #wystarczy, i usuwamy tylko wtedy (inaczej pakiet i tak by przepadl, a usuwanie bylo by bezcelowa strata
-    #danych); False - usuwamy "na slepo", po jednym, dopoki nie zrobi sie miejsca albo nie zabraknie kandydatow,
-    #nawet jesli finalnie i tak nie wystarczy.
-    #Zwraca (czyDodano, eksmitowanePakiety) - eksmitowanePakiety to lista (indeks, pakiet) par, gdzie
-    #indeks to pozycja pakietu w self.packets W MOMENCIE jego usuniecia (patrz nizej, czemu to wazne).
-    #Pozwala wywolujacemu precyzyjnie wycofac skutki tego wywolania (patrz
-    #transmitDirectPackets/transmitDirectGroupPackets), bez kopiowania calej self.packets
-    def addPacketIfMemoryAvailable(self, packet, currentTime, isRemovingAllowed, checkFeasibilityBeforeRemoving=True,
-                                    protectedAddress=None, protectedGroupAddress=None):
-        packetLength = packet.getTransmissionLength()
-        evictedPackets = []
-
-        if packetLength > self.getAvailableMemory(currentTime) and isRemovingAllowed:
-            removablePackets = sorted(
+        if packet_length > self.get_available_memory(current_time) and is_removing_allowed:
+            removable_packets = sorted(
                 (p for p in self.packets
-                 if p.tokensAmount < self.lowPriorityTokensThreshold
-                 and not (p.isRecipientGroup and p.recipientAddress == protectedGroupAddress)
-                 and not (not p.isRecipientGroup and p.recipientAddress == protectedAddress)),
-                key=lambda p: p.tokensAmount
+                 if p.tokens_amount < self.low_priority_tokens_threshold
+                 and not (p.is_recipient_group and p.recipient_address == protected_group_address)
+                 and not (not p.is_recipient_group and p.recipient_address == protected_address)),
+                key=lambda p: p.tokens_amount
             )
-            if checkFeasibilityBeforeRemoving:
-                freeableMemory = sum(p.getTransmissionLength() for p in removablePackets)
-                shouldAttemptRemoval = packetLength <= self.getAvailableMemory(currentTime) + freeableMemory
+            if check_feasibility_before_removing:
+                freeable_memory = sum(p.get_transmission_length() for p in removable_packets)
+                should_attempt_removal = packet_length <= self.get_available_memory(current_time) + freeable_memory
             else:
-                shouldAttemptRemoval = True
+                should_attempt_removal = True
 
-            if shouldAttemptRemoval:
-                for removablePacket in removablePackets:
-                    if packetLength <= self.getAvailableMemory(currentTime):
+            if should_attempt_removal:
+                for removable_packet in removable_packets:
+                    if packet_length <= self.get_available_memory(current_time):
                         break
-                    # indeks PRZED usunieciem - potrzebny, by przy wycofaniu wstawic pakiet z powrotem
-                    # na dokladnie to samo miejsce w liscie, a nie np. na jej koniec. W wielu miejscach
-                    # kodu (getPacketsAddressedTo, getOneTokenPackets...) sortowanie po tokensAmount jest
-                    # stabilne - przy remisie decyduje wzgledna kolejnosc w self.packets, wiec jakakolwiek
-                    # zmiana tej kolejnosci (nawet bez zmiany ZBIORU pakietow) zmienia wynik symulacji
-                    removedIndex = self.packets.index(removablePacket)
-                    self.removePacket(removablePacket)
-                    evictedPackets.append((removedIndex, removablePacket))
+                    # the index lets an undo restore the original order of self.packets, which matters
+                    # because stable sorts by tokens_amount break ties by that order
+                    removed_index = self.packets.index(removable_packet)
+                    self.remove_packet(removable_packet)
+                    evicted_packets.append((removed_index, removable_packet))
 
-        if packetLength > self.getAvailableMemory(currentTime):
-            return False, evictedPackets  # nawet po probie zwolnienia miejsca pakiet sie nie miesci - zostaje utracony
+        if packet_length > self.get_available_memory(current_time):
+            return False, evicted_packets  # the packet is lost
 
-        packet.availableFrom = currentTime
+        packet.available_from = current_time
         self.packets.append(packet)
-        return True, evictedPackets
+        return True, evicted_packets
 
+    def admit_scheduled_messages(self, current_time, check_feasibility_before_removing,
+                                 protected_address=None, protected_group_address=None):
+        """Moves own messages that have become available from scheduled_packets to packets, using
+        add_packet_if_memory_available (a message that does not fit is lost). During a contact,
+        protected_address/protected_group_address protect packets addressed to the partner."""
+        due_messages = [packet for packet in self.scheduled_packets if packet.available_from <= current_time]
+        self.scheduled_packets = [packet for packet in self.scheduled_packets if packet.available_from > current_time]
 
-    #przenosi z self.scheduledPackets do self.packets te wlasne wiadomosci urzadzenia, ktore wlasnie staly
-    #sie dostepne (availableFrom <= currentTime), przepuszczajac kazda przez addPacketIfMemoryAvailable -
-    #dokladnie ten sam mechanizm przyjmowania/eksmisji, co dla pakietow otrzymywanych od innych urzadzen.
-    #Jesli nie ma miejsca nawet po probie eksmisji, wiadomosc przepada tak jak kazdy inny pakiet bez miejsca.
-    #protectedAddress/protectedGroupAddress - jak w addPacketIfMemoryAvailable: gdy wywolywane w trakcie
-    #trwajacego kontaktu (patrz exchangeMessages), powinny chronic pakiety adresowane do aktualnego partnera
-    #tego kontaktu, zeby eksmisja nie zgubila czegos, co i tak za chwile zostanie mu poprawnie dostarczone
-    def admitScheduledMessages(self, currentTime, checkFeasibilityBeforeRemoving,
-                                protectedAddress=None, protectedGroupAddress=None):
-        dueMessages = [packet for packet in self.scheduledPackets if packet.availableFrom <= currentTime]
-        self.scheduledPackets = [packet for packet in self.scheduledPackets if packet.availableFrom > currentTime]
+        for packet in due_messages:
+            self.add_packet_if_memory_available(packet, current_time, True, check_feasibility_before_removing,
+                                                protected_address, protected_group_address)
 
-        for packet in dueMessages:
-            self.addPacketIfMemoryAvailable(packet, currentTime, True, checkFeasibilityBeforeRemoving,
-                                             protectedAddress, protectedGroupAddress)
-
-
-    def removePacket(self, packet):
+    def remove_packet(self, packet):
         self.packets.remove(packet)
 
+    def allocate_packet_id(self):
+        packet_id = self.next_packet_id
+        self.next_packet_id += 1
+        return packet_id
 
-    #przydziela kolejne, dotad nieuzyte ID dla nowego pakietu tworzonego przez to urzadzenie w trakcie symulacji
-    def allocatePacketID(self):
-        ID = self.nextPacketID
-        self.nextPacketID += 1
-        return ID
+    def has_packet(self, sender_address, packet_id):
+        """(sender_address, packet_id) uniquely identifies a packet."""
+        return any(packet.sender_address == sender_address and packet.id == packet_id for packet in self.packets)
 
-
-    #para (senderAddress, ID) jednoznacznie identyfikuje pakiet - sluzy do sprawdzenia,
-    #czy urzadzenie juz go posiada (np. zeby nie oferowac mu ponownie tego samego pakietu)
-    def hasPacket(self, senderAddress, ID):
-        return any(packet.senderAddress == senderAddress and packet.ID == ID for packet in self.packets)
-
-
-    #liczy wlasne pakiety, ktore kwalifikuja sie do zaanonsowania pakietem informujacym, czyli juz
-    #dostepne (availableFrom <= currentTime), spelniajace tokensPredicate i z pominieciem tych
-    #zaadresowanych bezposrednio do self albo do otherDevice (patrz isAddressedDirectlyTo) - takie
-    #pakiety obsluguje wylacznie etap 3
-    def _countAnnounceablePackets(self, currentTime, otherDevice, tokensPredicate):
+    def _count_announceable_packets(self, current_time, other_device, tokens_predicate):
+        """Counts available own packets matching tokens_predicate, skipping packets addressed directly
+        to self or other_device (those are handled only by stage 3)."""
         count = 0
         for packet in self.packets:
-            if packet.availableFrom > currentTime:
+            if packet.available_from > current_time:
                 continue
-            if isAddressedDirectlyTo(packet, self) or isAddressedDirectlyTo(packet, otherDevice):
+            if is_addressed_directly_to(packet, self) or is_addressed_directly_to(packet, other_device):
                 continue
-            if not tokensPredicate(packet.tokensAmount):
+            if not tokens_predicate(packet.tokens_amount):
                 continue
             count += 1
         return count
 
+    def get_info_packet_length(self, current_time, other_device):
+        """Number of records in the spraying info packet (packets with more than one token)."""
+        return self._count_announceable_packets(current_time, other_device, lambda tokens: tokens > 1)
 
-    #liczba wlasnych pakietow z tokensAmount > 1, ktore warto dalej rozglaszac innym urzadzeniom w fazie
-    #sprayowania (patrz prepareRequestForAnotherDevice, ktore oferuje wylacznie takie pakiety)
-    def getInfoPacketLength(self, currentTime, otherDevice):
-        return self._countAnnounceablePackets(currentTime, otherDevice, lambda tokens: tokens > 1)
+    def get_one_token_info_packet_length(self, current_time, other_device):
+        """Number of records in the optimization phase info packet (one-token packets)."""
+        return self._count_announceable_packets(current_time, other_device, lambda tokens: tokens == 1)
 
+    def prepare_request_for_another_device(self, available_memory, current_time, other_device):
+        """Selects own packets to spray to other_device, most tokens first, while they fit in available_memory.
 
-    #jak getInfoPacketLength, ale dla pakietow z tokensAmount == 1 - uzywane do osobnego pakietu
-    #informujacego w fazie optymalizacji (patrz getOneTokenPackets)
-    def getOneTokenInfoPacketLength(self, currentTime, otherDevice):
-        return self._countAnnounceablePackets(currentTime, otherDevice, lambda tokens: tokens == 1)
-
-
-    #wybiera z wlasnych pakietow te, ktore zostana zaoferowane otherDevice w fazie sprayowania:
-    #zaczynajac od pakietu z najwieksza liczba tokenow, dopoki miesza sie w podanym limicie pamieci (availableMemory
-    #otherDevice). Pakiety zaadresowane bezposrednio do self albo do otherDevice (patrz isAddressedDirectlyTo -
-    #takie pakiety obsluguje wylacznie etap 3), pakiety ktore otherDevice juz posiada (para senderAddress+ID)
-    #oraz pakiety z jednym tokenem (obslugiwane osobno, patrz getOneTokenPackets) sa pomijane
-    def prepareRequestForAnotherDevice(self, availableMemory, currentTime, otherDevice):
+        Skips one-token packets, packets addressed directly to self or other_device and packets
+        other_device already has.
+        """
         candidates = [packet for packet in self.packets
-                      if packet.availableFrom <= currentTime
-                      and packet.tokensAmount > 1
-                      and not isAddressedDirectlyTo(packet, self)
-                      and not isAddressedDirectlyTo(packet, otherDevice)
-                      and not otherDevice.hasPacket(packet.senderAddress, packet.ID)]
-        candidates.sort(key=lambda packet: packet.tokensAmount, reverse=True)
+                      if packet.available_from <= current_time
+                      and packet.tokens_amount > 1
+                      and not is_addressed_directly_to(packet, self)
+                      and not is_addressed_directly_to(packet, other_device)
+                      and not other_device.has_packet(packet.sender_address, packet.id)]
+        candidates.sort(key=lambda packet: packet.tokens_amount, reverse=True)
 
-        selectedPackets = []
-        usedMemory = 0
+        selected_packets = []
+        used_memory = 0
         for packet in candidates:
-            packetLength = packet.getTransmissionLength()
-            if usedMemory + packetLength <= availableMemory:
-                selectedPackets.append(packet)
-                usedMemory += packetLength
+            packet_length = packet.get_transmission_length()
+            if used_memory + packet_length <= available_memory:
+                selected_packets.append(packet)
+                used_memory += packet_length
 
-        return selectedPackets
+        return selected_packets
 
+    def select_packets_to_request(self, offered_packets, available_memory, prioritize_fewest_tokens=False):
+        """Stage 3: selects offered packets to request, while they fit in available_memory.
 
-    #uzywane w (nowym) etapie 3 (bezposrednie dostarczanie oparte na ofercie/zadaniu): analizuje oferte
-    #otherDevice (liste jego pakietow zaadresowanych do self) i wybiera z niej te, o ktore self zazada.
-    #Pomija pakiety, ktore self juz posiada, oraz te, dla ktorych self ma wpis w rejestrze odebranych
-    #(hasReceived) - taki pakiet zostal juz kiedys odebrany i skonsumowany, nie ma sensu prosic o niego
-    #ponownie. Z pozostalych wybiera zachlannie - domyslnie od najwiekszej liczby tokenow, a gdy
-    #prioritizeFewestTokens=True, od najmniejszej - dopoki miesci sie w podanym limicie pamieci
-    def selectPacketsToRequest(self, offeredPackets, availableMemory, prioritizeFewestTokens=False):
-        candidates = [packet for packet in offeredPackets
-                      if not self.hasPacket(packet.senderAddress, packet.ID)
-                      and not self.hasReceived(packet.senderAddress, packet.ID)]
-        candidates.sort(key=lambda packet: packet.tokensAmount, reverse=not prioritizeFewestTokens)
+        Skips packets this device already has or has already received (see has_received). Most tokens
+        first, or fewest first with prioritize_fewest_tokens.
+        """
+        candidates = [packet for packet in offered_packets
+                      if not self.has_packet(packet.sender_address, packet.id)
+                      and not self.has_received(packet.sender_address, packet.id)]
+        candidates.sort(key=lambda packet: packet.tokens_amount, reverse=not prioritize_fewest_tokens)
 
-        selectedPackets = []
-        usedMemory = 0
+        selected_packets = []
+        used_memory = 0
         for packet in candidates:
-            packetLength = packet.getTransmissionLength()
-            if usedMemory + packetLength <= availableMemory:
-                selectedPackets.append(packet)
-                usedMemory += packetLength
+            packet_length = packet.get_transmission_length()
+            if used_memory + packet_length <= available_memory:
+                selected_packets.append(packet)
+                used_memory += packet_length
 
-        return selectedPackets
+        return selected_packets
 
+    def record_meeting(self, other_device):
+        self.last_met_devices[self.last_met_devices_write_index] = other_device.address
+        self.last_met_devices_write_index = (self.last_met_devices_write_index + 1) % self.last_met_devices_size
 
-    #odnotowuje spotkanie z otherDevice w buforach okreznych lastMetDevices/lastMetGroups,
-    #nadpisujac najstarszy wpis, gdy bufor jest juz pelny
-    def recordMeeting(self, otherDevice):
-        self.lastMetDevices[self.lastMetDevicesWriteIndex] = otherDevice.address
-        self.lastMetDevicesWriteIndex = (self.lastMetDevicesWriteIndex + 1) % self.lastMetDevicesSize
+        self.last_met_groups[self.last_met_groups_write_index] = other_device.group_address
+        self.last_met_groups_write_index = (self.last_met_groups_write_index + 1) % self.last_met_groups_size
 
-        self.lastMetGroups[self.lastMetGroupsWriteIndex] = otherDevice.groupAddress
-        self.lastMetGroupsWriteIndex = (self.lastMetGroupsWriteIndex + 1) % self.lastMetGroupsSize
+    def record_received(self, sender_address, packet_id):
+        self.received_register[self.received_register_write_index] = (sender_address, packet_id)
+        self.received_register_write_index = (self.received_register_write_index + 1) % self.received_register_size
 
+    def has_received(self, sender_address, packet_id):
+        """True if this device has received the packet as its final recipient (even if no longer stored)."""
+        return (sender_address, packet_id) in self.received_register
 
-    #odnotowuje w rejestrze odebranych, ze to urzadzenie odebralo pakiet (senderAddress, ID) jako jego
-    #finalny adresat, nadpisujac najstarszy wpis, gdy bufor jest juz pelny
-    def recordReceived(self, senderAddress, ID):
-        self.receivedRegister[self.receivedRegisterWriteIndex] = (senderAddress, ID)
-        self.receivedRegisterWriteIndex = (self.receivedRegisterWriteIndex + 1) % self.receivedRegisterSize
+    def get_one_token_packets(self, current_time, other_device, use_buffer_occupancy=False):
+        """Selects one-token packets to hand over to other_device, because it has met their recipient
+        (device or group) more often than this device.
 
-
-    #sprawdza, czy para (senderAddress, ID) jest w rejestrze odebranych, czyli czy to urzadzenie juz
-    #kiedys odebralo ten pakiet jako jego finalny adresat (nawet jesli juz go fizycznie nie posiada)
-    def hasReceived(self, senderAddress, ID):
-        return (senderAddress, ID) in self.receivedRegister
-
-
-    #wybiera wlasne pakiety z jednym tokenem (nie da sie ich juz podzielic przez sprayowanie), dla ktorych
-    #otherDevice spotykalo ich odbiorce (adres lub grupe) czesciej niz my - taki pakiet oddajemy mu,
-    #bo ma wieksza szanse dostarczyc go dalej. Najpierw pakiety wygrane dzieki lastMetDevices, potem te
-    #wygrane dzieki lastMetGroups. Pakiety, ktore otherDevice juz posiada (para senderAddress+ID), oraz
-    #pakiety zaadresowane bezposrednio do self albo do otherDevice (patrz isAddressedDirectlyTo - takie
-    #pakiety obsluguje wylacznie etap 3) sa pomijane
-    def getOneTokenPackets(self, currentTime, otherDevice, useBufferOccupancy=False):
-        deviceBasedPackets = []
-        groupBasedPackets = []
+        Packets chosen by last_met_devices come first, then those chosen by last_met_groups. Skips packets
+        other_device already has and packets addressed directly to self or other_device.
+        """
+        device_based_packets = []
+        group_based_packets = []
 
         for packet in self.packets:
-            if packet.tokensAmount != 1 or packet.availableFrom > currentTime:
+            if packet.tokens_amount != 1 or packet.available_from > current_time:
                 continue
 
-            if otherDevice.hasPacket(packet.senderAddress, packet.ID):
+            if other_device.has_packet(packet.sender_address, packet.id):
                 continue
 
-            if isAddressedDirectlyTo(packet, self) or isAddressedDirectlyTo(packet, otherDevice):
+            if is_addressed_directly_to(packet, self) or is_addressed_directly_to(packet, other_device):
                 continue
 
-            if packet.isRecipientGroup:
-                ownRatio = lastMetRatio(self.lastMetGroups, self.lastMetGroupsSize, packet.recipientAddress, useBufferOccupancy)
-                otherRatio = lastMetRatio(otherDevice.lastMetGroups, otherDevice.lastMetGroupsSize, packet.recipientAddress, useBufferOccupancy)
-                if otherRatio > ownRatio:
-                    groupBasedPackets.append(packet)
+            if packet.is_recipient_group:
+                own_ratio = last_met_ratio(self.last_met_groups, self.last_met_groups_size,
+                                           packet.recipient_address, use_buffer_occupancy)
+                other_ratio = last_met_ratio(other_device.last_met_groups, other_device.last_met_groups_size,
+                                             packet.recipient_address, use_buffer_occupancy)
+                if other_ratio > own_ratio:
+                    group_based_packets.append(packet)
             else:
-                ownRatio = lastMetRatio(self.lastMetDevices, self.lastMetDevicesSize, packet.recipientAddress, useBufferOccupancy)
-                otherRatio = lastMetRatio(otherDevice.lastMetDevices, otherDevice.lastMetDevicesSize, packet.recipientAddress, useBufferOccupancy)
-                if otherRatio > ownRatio:
-                    deviceBasedPackets.append(packet)
+                own_ratio = last_met_ratio(self.last_met_devices, self.last_met_devices_size,
+                                           packet.recipient_address, use_buffer_occupancy)
+                other_ratio = last_met_ratio(other_device.last_met_devices, other_device.last_met_devices_size,
+                                             packet.recipient_address, use_buffer_occupancy)
+                if other_ratio > own_ratio:
+                    device_based_packets.append(packet)
 
-        return deviceBasedPackets + groupBasedPackets
+        return device_based_packets + group_based_packets

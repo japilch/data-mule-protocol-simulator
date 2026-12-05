@@ -1,1358 +1,1133 @@
-#simulation.py
+"""Simulation of the whole network: device discovery, message exchange and metrics."""
 import copy
 import math
 from itertools import chain
 
 from device import Device
-from jsonUtils import readJsonFromFile
+from json_utils import read_json_from_file
 from packet import Packet
 
 
 class Simulation:
 
     def __init__(self,
-                 checkEvictionFeasibilityBeforeRemoving=True,
-                 lowPriorityTokensThreshold=2,
-                 initialMessageTokens=16,
-                 packetLengthLimit=4096,
-                 lastMetDevicesSize=250,
-                 lastMetGroupsSize=500,
-                 receivedRegisterSize=250,
-                 shutDownDevicesWithoutEnergy=False,
-                 enableOptimizationPhase=True,
-                 useBufferOccupancyInOneTokenRatio=False):
-        #each device is stored under its address, name also can be a good option
+                 check_eviction_feasibility_before_removing=True,
+                 low_priority_tokens_threshold=2,
+                 initial_message_tokens=16,
+                 packet_length_limit=4096,
+                 last_met_devices_size=250,
+                 last_met_groups_size=500,
+                 received_register_size=250,
+                 shut_down_devices_without_energy=False,
+                 enable_optimization_phase=True,
+                 use_buffer_occupancy_in_one_token_ratio=False):
+        # devices stored under their addresses
         self.devices = {}
-        # these variables are meant to be stored in config file in te future
-        self.initialMessageTokens = initialMessageTokens
+        self.initial_message_tokens = initial_message_tokens
 
-        #strategia usuwania pakietow o niskim priorytecie w Device.addPacketIfMemoryAvailable, gdy nowy
-        #pakiet nie miesci sie od razu. True (domyslnie) - najpierw sprawdz, czy usuniecie wszystkich
-        #dozwolonych pakietow w ogole wystarczy, i usuwaj tylko wtedy (unika bezcelowej straty danych,
-        #gdy przychodzacy pakiet i tak by nie zmiescil). False - usuwaj "na slepo", bez tego sprawdzenia
-        self.checkEvictionFeasibilityBeforeRemoving = checkEvictionFeasibilityBeforeRemoving
+        # strategy of removing low priority packets when a new packet does not fit
+        # (see Device.add_packet_if_memory_available): True - remove only if removing all candidates
+        # frees enough space, False - remove one by one regardless
+        self.check_eviction_feasibility_before_removing = check_eviction_feasibility_before_removing
 
-        #czy urzadzenie, ktoremu zabraknie energii (Device.hasRunOutOfEnergy - wymaga losesEnergy=True
-        #na tym urzadzeniu), ma sie "wylaczyc": przestac podejmowac jakakolwiek komunikacje (patrz
-        #exchangeMessages, updateEnergyMetrics), choc wciaz sie przemieszcza (patrz moveAll - w ogole tego
-        #nie dotyka, bo zakladamy, ze urzadzenia jezdza na pojazdach). Domyslnie False - bateria nie jest
-        #w ogole brana pod uwage, zachowanie identyczne jak przed wprowadzeniem tej flagi
-        self.shutDownDevicesWithoutEnergy = shutDownDevicesWithoutEnergy
+        # whether a device that has run out of energy (Device.has_run_out_of_energy) stops communicating;
+        # it keeps moving either way
+        self.shut_down_devices_without_energy = shut_down_devices_without_energy
 
-        #czy w exchangeMessages wykonywana jest faza optymalizacji (wymiana tablic lastMetDevices/lastMetGroups
-        #i pakietow jednotokenowych - patrz recordMeeting/getOneTokenPackets). Domyslnie True - zachowanie
-        #identyczne jak przed wprowadzeniem tej flagi. False calkowicie ja pomija: oba urzadzenia przechodza
-        #prosto do zwolnienia pamieci fazy sprayowania, bez zadnej dodatkowej transmisji/kosztu energetycznego
-        self.enableOptimizationPhase = enableOptimizationPhase
+        # whether exchange_messages runs the optimization phase (exchange of last-met buffers
+        # and one-token packets)
+        self.enable_optimization_phase = enable_optimization_phase
 
-        #mianownik stosunku uzywanego w Device.getOneTokenPackets (patrz lastMetRatio w device.py) przy
-        #porownywaniu, kto czesciej widzial odbiorce pakietu jednotokenowego. Domyslnie False - mianownikiem
-        #jest zawsze pelny rozmiar bufora (lastMetDevicesSize/lastMetGroupsSize), tak jak przed wprowadzeniem
-        #tej flagi. True - mianownikiem jest faktyczna zajetosc bufora (liczba wpisow jeszcze nie-None), np.
-        #przy buforze o rozmiarze 250, w ktorym zapisano jak dotad tylko 100 spotkan, dzieli przez 100, nie 250
-        self.useBufferOccupancyInOneTokenRatio = useBufferOccupancyInOneTokenRatio
+        # denominator of last_met_ratio in Device.get_one_token_packets: False - full buffer size,
+        # True - number of filled buffer entries
+        self.use_buffer_occupancy_in_one_token_ratio = use_buffer_occupancy_in_one_token_ratio
 
-        #MTU - maksymalny rozmiar kazdego pakietu wysylanego w eterze, w tym pakietow informacyjnych
-        #(oferta/zadanie/info) - patrz capRecordsToMtu/capRecordCountToMtu. Dla pakietu z wiadomoscia
-        #ogranicza, do jakiego rozmiaru moze urosnac doklejajac potwierdzenia (patrz acknowledgePacket)
-        self.packetLengthLimit = packetLengthLimit
+        # MTU - maximum size of every packet sent, including offers, requests and info packets
+        # (see cap_records_to_mtu); also limits how many acknowledgements a message packet can carry
+        self.packet_length_limit = packet_length_limit
 
-        # parametry przekazywane kazdemu urzadzeniu tworzonemu w addDevicesFromFile - patrz Device.__init__
-        # (lowPriorityTokensThreshold, lastMetDevicesSize, lastMetGroupsSize, receivedRegisterSize)
-        self.lowPriorityTokensThreshold = lowPriorityTokensThreshold
-        self.lastMetDevicesSize = lastMetDevicesSize
-        self.lastMetGroupsSize = lastMetGroupsSize
-        self.receivedRegisterSize = receivedRegisterSize
+        # passed to every device created in add_devices_from_file
+        self.low_priority_tokens_threshold = low_priority_tokens_threshold
+        self.last_met_devices_size = last_met_devices_size
+        self.last_met_groups_size = last_met_groups_size
+        self.received_register_size = received_register_size
 
-        # dane do metryk dostarczania - dotycza tylko wiadomosci indywidualnych (nie grupowych)
-        self._messageAvailableFrom = {}  # {(senderAddress, ID): availableFrom} dla kazdej wiadomosci wczytanej z pliku
-        self._deliveredAt = {}  # {(senderAddress, ID): currentTime pierwszego dostarczenia do adresata}
-        self._acknowledgedAt = {}  # {(senderAddress, ID): currentTime pierwszego dotarcia potwierdzenia do nadawcy}
+        # individual message delivery metrics, keyed by (sender_address, id)
+        self._message_available_from = {}  # availableFrom of every message from the input file
+        self._delivered_at = {}  # time of the first delivery to the recipient
+        self._acknowledged_at = {}  # time the acknowledgement first reached the sender
 
-        # dane do metryk dostarczania wiadomosci grupowych (patrz cleanupAfterCommunication,
-        # getGroupDeliveryRatio, getAverageGroupReachRatio)
-        self._groupMessageAvailableFrom = {}  # {(senderAddress, ID): availableFrom} dla kazdej wiadomosci grupowej
-        self._groupMessageTargetGroup = {}  # {(senderAddress, ID): groupAddress}, do ktorej wiadomosc jest adresowana
-        self._groupMessageReceivedBy = {}  # {(senderAddress, ID): set adresow czlonkow grupy, ktorzy ja juz odebrali}
-        self._groupMessageDeliveredToAllAt = {}  # {(senderAddress, ID): currentTime pierwszego dostarczenia do CALEJ grupy}
-        self._groupMemberCountCache = {}  # {groupAddress: liczba urzadzen z tym groupAddress} - self.devices sie nie zmienia
+        # group message delivery metrics, keyed by (sender_address, id)
+        self._group_message_available_from = {}
+        self._group_message_target_group = {}  # recipient group address
+        self._group_message_received_by = {}  # addresses of group members that have received the message
+        self._group_message_delivered_to_all_at = {}  # time the message reached the whole group
+        self._group_member_count_cache = {}  # {group_address: number of members}
 
+    def add_devices_from_file(self, devices_file_path, messages_file_path):
+        devices_json = read_json_from_file(devices_file_path)
+        messages = read_json_from_file(messages_file_path)
 
-    def printDevices(self):
-        for ID, device in self.devices.items():
-            print("Device with address: ", ID)
-            device.print()
-            print("\n")
-
-
-    def printDevicesCoordinates(self):
-        for ID, device in self.devices.items():
-            device.printCoordinates()
-
-
-    def addDevicesFromFile(self, devicesFilePath, messagesFilePath):
-        devicesJson = readJsonFromFile(devicesFilePath)
-        messages = readJsonFromFile(messagesFilePath)
-
-        groupedMessages = {}
+        grouped_messages = {}
 
         for message in messages:
             sender = message["senderAddress"]
 
-            if sender not in groupedMessages:
-                groupedMessages[sender] = []
+            if sender not in grouped_messages:
+                grouped_messages[sender] = []
 
             packet = Packet(
-                senderAddress = message['senderAddress'],
-                recipientAddress = message['recipientAddress'],
-                isRecipientGroup = message['isRecipientGroup'],
-                availableFrom = message['availableFrom'],
-                tokensAmount = self.initialMessageTokens,
-                ID = None,  # nadpisywane nizej, po posortowaniu pakietow urzadzenia po availableFrom
-                acknowledgements = message.get('acknowledgements', []),  # swiezo wczytana wiadomosc nie ma jeszcze potwierdzen
-                length = message['length']
+                sender_address=message['senderAddress'],
+                recipient_address=message['recipientAddress'],
+                is_recipient_group=message['isRecipientGroup'],
+                available_from=message['availableFrom'],
+                tokens_amount=self.initial_message_tokens,
+                packet_id=None,  # assigned below, after sorting by available_from
+                acknowledgements=message.get('acknowledgements', []),
+                length=message['length']
             )
 
-            groupedMessages[sender].append(packet)
+            grouped_messages[sender].append(packet)
 
+        for device_data in devices_json:
+            route_file_path = device_data['routeFilePath']
+            route_json = read_json_from_file(route_file_path)
 
-        for deviceData in devicesJson:
-            routeFilePath = deviceData['routeFilePath']
-            routeJson = readJsonFromFile(routeFilePath)
+            if device_data['address'] not in grouped_messages:
+                grouped_messages[device_data['address']] = []
 
-            if deviceData['address'] not in groupedMessages:
-                groupedMessages[deviceData['address']] = []
-
-            ownMessages = groupedMessages[deviceData['address']]
-            ownMessages.sort(key=lambda packet: packet.availableFrom)
+            own_messages = grouped_messages[device_data['address']]
+            own_messages.sort(key=lambda packet: packet.available_from)
 
             device = Device(
-                address = deviceData['address'],
-                groupAddress = deviceData['groupAddress'],
-                speed = deviceData['speed'],
-                # plik podaje availableMemory w kilobajtach (patrz Device.__init__), a caly rachunek pamieci
-                # w symulatorze (Packet.getTransmissionLength, Device.getAvailableMemory) jest w bajtach -
-                # bez tego przeliczenia bufor byl 1000x mniejszy, niz zamierzony
-                availableMemory = deviceData['availableMemory'] * 1000,
-                batteryCapacity = deviceData['batteryCapacity'],
-                radioOffPowerConsumption = deviceData['radioOffPowerConsumption'],
-                sendingPowerConsumption = deviceData['sendingPowerConsumption'],
-                receivingPowerConsumption = deviceData['receivingPowerConsumption'],
-                radioRange = deviceData['radioRange'],
-                scanInterval = deviceData['scanInterval'],
-                scanDuration = deviceData['scanDuration'],
-                advertisingInterval = deviceData['advertisingInterval'],
-                transferSpeed = deviceData['transferSpeed'],
-                routePoints = routeJson['route'],
-                packets = [],
-                verticeNumber=0,
-                edgePosition=0,
-                lowPriorityTokensThreshold=self.lowPriorityTokensThreshold,
-                lastMetDevicesSize=self.lastMetDevicesSize,
-                lastMetGroupsSize=self.lastMetGroupsSize,
-                receivedRegisterSize=self.receivedRegisterSize,
-                losesEnergy=deviceData.get('losesEnergy', True),
+                address=device_data['address'],
+                group_address=device_data['groupAddress'],
+                speed=device_data['speed'],
+                available_memory=device_data['availableMemory'] * 1000,  # kilobytes -> bytes
+                battery_capacity=device_data['batteryCapacity'],
+                radio_off_power_consumption=device_data['radioOffPowerConsumption'],
+                sending_power_consumption=device_data['sendingPowerConsumption'],
+                receiving_power_consumption=device_data['receivingPowerConsumption'],
+                radio_range=device_data['radioRange'],
+                scan_interval=device_data['scanInterval'],
+                scan_duration=device_data['scanDuration'],
+                advertising_interval=device_data['advertisingInterval'],
+                transfer_speed=device_data['transferSpeed'],
+                route_points=route_json['route'],
+                packets=[],
+                vertex_index=0,
+                edge_position=0,
+                low_priority_tokens_threshold=self.low_priority_tokens_threshold,
+                last_met_devices_size=self.last_met_devices_size,
+                last_met_groups_size=self.last_met_groups_size,
+                received_register_size=self.received_register_size,
+                loses_energy=device_data.get('losesEnergy', True),
             )
 
-            ID = 1
-            for packet in ownMessages:
-                packet.ID = ID
-                ID += 1
-            device.nextPacketID = ID  # pierwsze wolne ID dla pakietow tworzonych pozniej przez to urzadzenie
+            packet_id = 1
+            for packet in own_messages:
+                packet.id = packet_id
+                packet_id += 1
+            device.next_packet_id = packet_id
 
-            # rejestrujemy "pierwsze wersje" wiadomosci (indywidualnych i grupowych) na potrzeby metryk
-            # dostarczania. Liczby czlonkow grup NIE liczymy tutaj - w tym miejscu petli self.devices
-            # moze jeszcze nie zawierac wszystkich urzadzen (patrz _countGroupMembers, liczone leniwie)
-            for packet in ownMessages:
-                if not packet.isRecipientGroup:
-                    self._messageAvailableFrom[(packet.senderAddress, packet.ID)] = packet.availableFrom
+            # register messages for the delivery metrics; group sizes are counted lazily
+            # (see _count_group_members), because not all devices are loaded yet
+            for packet in own_messages:
+                if not packet.is_recipient_group:
+                    self._message_available_from[(packet.sender_address, packet.id)] = packet.available_from
                 else:
-                    self._groupMessageAvailableFrom[(packet.senderAddress, packet.ID)] = packet.availableFrom
-                    self._groupMessageTargetGroup[(packet.senderAddress, packet.ID)] = packet.recipientAddress
+                    self._group_message_available_from[(packet.sender_address, packet.id)] = packet.available_from
+                    self._group_message_target_group[(packet.sender_address, packet.id)] = packet.recipient_address
 
-            # wlasne wiadomosci urzadzenia nie trafiaja od razu do packets (to omijaloby limit pamieci -
-            # patrz admitScheduledMessages) - czekaja w scheduledPackets do swojego availableFrom
-            device.scheduledPackets = ownMessages
+            # own messages wait in scheduled_packets until available_from (see admit_scheduled_messages)
+            device.scheduled_packets = own_messages
 
             self.devices[device.address] = device
 
-
-    #moves all devices to locations which they reach after time slice
-    def moveAll(self, timeStep):
+    def move_all(self, time_step):
         for device in self.devices.values():
-            device.move(timeStep)
+            device.move(time_step)
 
+    def admit_scheduled_messages(self, current_time):
+        """Admits own messages that have become available on every device (see Device.admit_scheduled_messages).
 
-    #dla kazdego urzadzenia przenosi z scheduledPackets do packets te jego wlasne wiadomosci, ktore wlasnie
-    #staly sie dostepne (patrz Device.admitScheduledMessages). To jest "siec bezpieczenstwa" wywolywana raz
-    #na krok symulacji (najlepiej przed exchangeMessages) - dla urzadzen, ktore w tym kroku nie mialy
-    #zadnego kontaktu, nic innego nie zdazylo w miedzyczasie zajac ich pamieci, wiec sprawdzenie "z
-    #opoznieniem" nie jest niesprawiedliwe. Urzadzenia, ktore MAJA kontakt w tym kroku, dostaja wlasna,
-    #dokladniejsza proba sprawdzenia w exchangeMessages (patrz tam) - dokladnie w chwili kontaktu, zanim
-    #ten kontakt zacznie zajmowac ich pamiec
-    def admitScheduledMessages(self, currentTime):
+        Called once per step, before exchange_messages. Devices that have a contact in the step are also
+        admitted at the exact contact time in exchange_messages.
+        """
         for device in self.devices.values():
-            device.admitScheduledMessages(currentTime, self.checkEvictionFeasibilityBeforeRemoving)
+            device.admit_scheduled_messages(current_time, self.check_eviction_feasibility_before_removing)
 
-    #Sprzata po komunikacji na urzadzeniach z devices (pakiety z availableFrom > currentTime traktuje jak
-    #nieistniejace). Dla kazdego z nich usuwa:
-    #1. duplikaty, czyli pakiety o tym samym senderAddress i ID - zostaje ten z najwieksza liczba tokenow
-    #   (przy remisie pierwszy na liscie). Etap 3 i sprayowanie (etap 4) strukturalnie nie moga juz
-    #   wyprodukowac duplikatu (patrz hasPacket/hasReceived w selectPacketsToRequest/prepareRequestForAnotherDevice),
-    #   ale faza optymalizacji (getOneTokenPackets) decyduje jednostronnie, bez zadania - w rzadkim, akceptowanym
-    #   przypadku moze to doprowadzic do podwojnego dostarczenia tego samego pakietu jednotokenowego.
-    #   To sprzatanie jest jedyna siatka bezpieczenstwa przed takim duplikatem i nie ma sensu ja usuwac,
-    #   bo dziala w pamieci symulatora (zero kosztu energetycznego/czasowego)
-    #2. pakiety zaadresowane indywidualnie, ktorych odbior potwierdza ktorykolwiek pakiet na urzadzeniu
-    #   (patrz acknowledgePacket: acknowledgements to lista ID, a nadawca potwierdzanej wiadomosci to
-    #   recipientAddress pakietu-nosnika). Potwierdzenia zbieramy przed usuwaniem czegokolwiek, wiec licza sie
-    #   tez te niesione przez pakiety, ktore za chwile zostana usuniete (lancuch potwierdzen, duplikaty)
-    #Po drodze odnotowuje (na potrzeby metryk) pierwsze dostarczenie wiadomosci do jej adresata i pierwsze
-    #dotarcie potwierdzenia "do domu", czyli do urzadzenia, ktore oryginalnie wyslalo potwierdzana wiadomosc
-    def cleanupAfterCommunication(self, currentTime, devices):
+    def cleanup_after_communication(self, current_time, devices):
+        """Cleans up the given devices after a contact (packets not yet available are ignored).
+
+        Removes:
+        1. duplicates (same sender_address and id), keeping the one with the most tokens; the optimization
+           phase decides unilaterally, so it can occasionally deliver a duplicate one-token packet,
+        2. individual packets acknowledged by any packet stored on the device (an acknowledgement carrier's
+           recipient_address is the sender of the acknowledged message).
+
+        Also records the first delivery of each message and the first arrival of its acknowledgement
+        at the original sender, for the metrics.
+        """
         for device in devices:
-            availablePackets = [packet for packet in device.packets if packet.availableFrom <= currentTime]
+            available_packets = [packet for packet in device.packets if packet.available_from <= current_time]
 
-            acknowledgedSenderAndID = set()
-            for packet in availablePackets:
-                if not packet.isRecipientGroup:
-                    for acknowledgedID in packet.acknowledgements:
-                        acknowledgedSenderAndID.add((packet.recipientAddress, acknowledgedID))
+            acknowledged_sender_and_id = set()
+            for packet in available_packets:
+                if not packet.is_recipient_group:
+                    for acknowledged_id in packet.acknowledgements:
+                        acknowledged_sender_and_id.add((packet.recipient_address, acknowledged_id))
 
-                        # potwierdzenie dotarlo do celu tylko gdy nosnik jest juz u adresata potwierdzenia (nadawcy oryginalnej wiadomosci)
-                        if packet.recipientAddress == device.address:
-                            self._acknowledgedAt.setdefault((device.address, acknowledgedID), currentTime)
+                        # the acknowledgement has arrived once its carrier is at the original sender
+                        if packet.recipient_address == device.address:
+                            self._acknowledged_at.setdefault((device.address, acknowledged_id), current_time)
 
-                # dostarczenie wlasciwej wiadomosci (nie samego nosnika potwierdzenia) do jej adresata
-                if (not packet.isRecipientGroup and packet.recipientAddress == device.address
-                        and packet.senderAddress != device.address and not packet.isAcknowledgementCarrier()):
-                    self._deliveredAt.setdefault((packet.senderAddress, packet.ID), currentTime)
+                # delivery of a message (not a bare acknowledgement carrier) to its recipient
+                if (not packet.is_recipient_group and packet.recipient_address == device.address
+                        and packet.sender_address != device.address and not packet.is_acknowledgement_carrier()):
+                    self._delivered_at.setdefault((packet.sender_address, packet.id), current_time)
 
-                # dostarczenie pakietu grupowego do pojedynczego czlonka grupy (nadawca sam juz je posiada,
-                # wiec go nie liczymy). Gdy to byl ostatni brakujacy czlonek, odnotowujemy dostarczenie do CALEJ grupy
-                if (packet.isRecipientGroup and packet.recipientAddress == device.groupAddress
-                        and packet.senderAddress != device.address):
-                    key = (packet.senderAddress, packet.ID)
-                    receivedBy = self._groupMessageReceivedBy.setdefault(key, set())
-                    if device.address not in receivedBy:
-                        receivedBy.add(device.address)
-                        if len(receivedBy) >= self._countGroupMessageTargets(packet.senderAddress, packet.recipientAddress):
-                            self._groupMessageDeliveredToAllAt.setdefault(key, currentTime)
+                # delivery of a group packet to one member (other than the sender); once the last
+                # missing member has it, the packet counts as delivered to the whole group
+                if (packet.is_recipient_group and packet.recipient_address == device.group_address
+                        and packet.sender_address != device.address):
+                    key = (packet.sender_address, packet.id)
+                    received_by = self._group_message_received_by.setdefault(key, set())
+                    if device.address not in received_by:
+                        received_by.add(device.address)
+                        if len(received_by) >= self._count_group_message_targets(packet.sender_address, packet.recipient_address):
+                            self._group_message_delivered_to_all_at.setdefault(key, current_time)
 
-            packetToKeep = {}
-            for packet in availablePackets:
-                key = (packet.senderAddress, packet.ID)
-                if key not in packetToKeep or packet.tokensAmount > packetToKeep[key].tokensAmount:
-                    packetToKeep[key] = packet
+            packet_to_keep = {}
+            for packet in available_packets:
+                key = (packet.sender_address, packet.id)
+                if key not in packet_to_keep or packet.tokens_amount > packet_to_keep[key].tokens_amount:
+                    packet_to_keep[key] = packet
 
-            for packet in availablePackets:
-                key = (packet.senderAddress, packet.ID)
-                isDuplicate = packetToKeep[key] is not packet
-                isAcknowledged = not packet.isRecipientGroup and key in acknowledgedSenderAndID
-                if isDuplicate or isAcknowledged:
-                    device.removePacket(packet)
+            for packet in available_packets:
+                key = (packet.sender_address, packet.id)
+                is_duplicate = packet_to_keep[key] is not packet
+                is_acknowledged = not packet.is_recipient_group and key in acknowledged_sender_and_id
+                if is_duplicate or is_acknowledged:
+                    device.remove_packet(packet)
 
+    def receive_and_acknowledge(self, current_time, packets_per_device):
+        """Every device receives up to packets_per_device packets delivered to it or its group, fewest tokens first.
 
-    #Kazde urzadzenie odbiera do packetsPerDevice pakietow dostarczonych do siebie (indywidualnych i grupowych,
-    #ze wspolnej puli), zaczynajac od tych z najmniejsza liczba tokenow. Odebrany pakiet indywidualny jest
-    #potwierdzany, a potem (tak jak pakiet grupowy) usuwany i odnotowywany w rejestrze odebranych urzadzenia
-    #(patrz Device.recordReceived), zeby nie wnioskowac o niego ponownie. Czyste nosniki potwierdzen licza sie
-    #do limitu, ale nie sa potwierdzane, zeby nie tworzyc niekonczacej sie historii potwierdzen. Pakiety wyslane
-    #przez samo urzadzenie (np. do jego wlasnej grupy) nie sa przez nie odbierane. packetsPerDevice=None oznacza brak limitu
-    def receiveAndAcknowledge(self, currentTime, packetsPerDevice):
+        Received individual packets are acknowledged; every received packet is removed and recorded in the
+        received register. Bare acknowledgement carriers count towards the limit but are not acknowledged.
+        Packets sent by the device itself are not received. packets_per_device=None means no limit.
+        """
         for device in self.devices.values():
-            deliveredPackets = [packet for packet in device.packets
-                                 if packet.availableFrom <= currentTime
-                                 and packet.senderAddress != device.address
-                                 and ((not packet.isRecipientGroup and packet.recipientAddress == device.address)
-                                      or (packet.isRecipientGroup and packet.recipientAddress == device.groupAddress))]
-            deliveredPackets.sort(key=lambda packet: packet.tokensAmount)
+            delivered_packets = [packet for packet in device.packets
+                                 if packet.available_from <= current_time
+                                 and packet.sender_address != device.address
+                                 and ((not packet.is_recipient_group and packet.recipient_address == device.address)
+                                      or (packet.is_recipient_group and packet.recipient_address == device.group_address))]
+            delivered_packets.sort(key=lambda packet: packet.tokens_amount)
 
-            for packet in deliveredPackets[:packetsPerDevice]:
-                if not packet.isRecipientGroup and not packet.isAcknowledgementCarrier():
-                    self.acknowledgePacket(device, packet.senderAddress, packet.ID, currentTime)
+            for packet in delivered_packets[:packets_per_device]:
+                if not packet.is_recipient_group and not packet.is_acknowledgement_carrier():
+                    self.acknowledge_packet(device, packet.sender_address, packet.id, current_time)
 
-                # acknowledgePacket moglo (robiac miejsce na nowy nosnik potwierdzenia) eksmitowac pakiet
-                # niskopriorytetowy z device.packets - w tym mozliwe, ze wlasnie TEN packet (albo inny,
-                # wciaz czekajacy dalej w tej samej partii deliveredPackets). Wiadomosc i tak zostala juz
-                # dostarczona (trafila do deliveredPackets), wiec nadal odnotowujemy jej odebranie - po
-                # prostu nie usuwamy jej drugi raz, jesli juz jej tam nie ma
+                # acknowledge_packet may have already evicted this packet to make room for a carrier
                 if packet in device.packets:
-                    device.removePacket(packet)
-                device.recordReceived(packet.senderAddress, packet.ID)
+                    device.remove_packet(packet)
+                device.record_received(packet.sender_address, packet.id)
 
+    def acknowledge_packet(self, device, sender_address, delivered_packet_id, current_time):
+        """Appends the acknowledgement (3 bytes) to the first packet from device to sender_address that has
+        not been sprayed yet (full token count) and still fits in the MTU.
 
-    #jak receiveAndAcknowledge, ale bez limitu - kazde urzadzenie odbiera wszystkie dostarczone do siebie lub swojej grupy pakiety
-    def receiveAllAndAcknowledge(self, currentTime):
-        self.receiveAndAcknowledge(currentTime, None)
-
-
-    #dopisuje potwierdzenie (ID odebranego pakietu) do pierwszego pakietu, ktory device wyslalo do senderAddress
-    #i ktory pomiesci jeszcze 3 bajty potwierdzenia. Doklejenie jest mozliwe tylko do pakietu, ktory nie byl
-    #jeszcze rozsiany (tokensAmount == initialMessageTokens) - jesli takiego nie ma, tworzy nowy pakiet bez
-    #treści (length=0), sluzacy wylacznie do przeniesienia potwierdzenia (taki nosnik ma od razu pelna liczbe tokenow).
-    #Nowy nosnik przechodzi przez addPacketIfMemoryAvailable (ten sam mechanizm przyjmowania/eksmisji, co pakiety
-    #otrzymywane od innych urzadzen) - jesli nie ma miejsca nawet po probie eksmisji, potwierdzenie przepada
-    def acknowledgePacket(self, device, senderAddress, deliveredPacketID, currentTime):
+        Otherwise creates a new carrier without payload, added through add_packet_if_memory_available;
+        if it does not fit, the acknowledgement is lost.
+        """
         for packet in device.packets:
-            if (not packet.isRecipientGroup
-                    and packet.recipientAddress == senderAddress
-                    and packet.senderAddress == device.address
-                    and packet.availableFrom <= currentTime
-                    and packet.tokensAmount == self.initialMessageTokens
-                    and packet.getTransmissionLength() + 3 <= self.packetLengthLimit):
-                packet.acknowledgements.append(deliveredPacketID)
+            if (not packet.is_recipient_group
+                    and packet.recipient_address == sender_address
+                    and packet.sender_address == device.address
+                    and packet.available_from <= current_time
+                    and packet.tokens_amount == self.initial_message_tokens
+                    and packet.get_transmission_length() + 3 <= self.packet_length_limit):
+                packet.acknowledgements.append(delivered_packet_id)
                 return
 
-        device.addPacketIfMemoryAvailable(Packet(
-            senderAddress=device.address,
-            recipientAddress=senderAddress,
-            isRecipientGroup=False,
-            availableFrom=currentTime,
-            tokensAmount=self.initialMessageTokens,
-            ID=device.allocatePacketID(),
-            acknowledgements=[deliveredPacketID],
+        device.add_packet_if_memory_available(Packet(
+            sender_address=device.address,
+            recipient_address=sender_address,
+            is_recipient_group=False,
+            available_from=current_time,
+            tokens_amount=self.initial_message_tokens,
+            packet_id=device.allocate_packet_id(),
+            acknowledgements=[delivered_packet_id],
             length=0,
-        ), currentTime, True, self.checkEvictionFeasibilityBeforeRemoving)
+        ), current_time, True, self.check_eviction_feasibility_before_removing)
 
-
-    def calculateDistanceBetweenDevices(self, device1, device2):
-        device1Coordinates = device1.getCoordinates()
-        device2Coordinates = device2.getCoordinates()
-        distance = math.hypot(device2Coordinates[0] - device1Coordinates[0], device2Coordinates[1] - device1Coordinates[1])
+    def calculate_distance_between_devices(self, device1, device2):
+        device1_coordinates = device1.get_coordinates()
+        device2_coordinates = device2.get_coordinates()
+        distance = math.hypot(device2_coordinates[0] - device1_coordinates[0], device2_coordinates[1] - device1_coordinates[1])
         return distance
 
+    def calculate_distance_between_devices_after_time(self, device1, device2, time_for_moving):
+        """Distance between the devices after time_for_moving ms; their positions are restored afterwards."""
+        advertiser_vertex_index = device1.vertex_index
+        advertiser_edge_position = device1.edge_position
 
-    def calculateDistanceBetweenDevicesAfterTime(self, device1, device2, timeForMoving):
-        # pobieram ich lokalizacje, zby potem moc je cofnac
-        advertiserVerticeNumber = device1.verticeNumber
-        advertiserEdgePosition = device1.edgePosition
+        scanner_vertex_index = device2.vertex_index
+        scanner_edge_position = device2.edge_position
 
-        scannerVerticeNumber = device2.verticeNumber
-        scannerEdgePosition = device2.edgePosition
+        device1.move(time_for_moving)
+        device2.move(time_for_moving)
 
+        distance = self.calculate_distance_between_devices(device1, device2)
 
-        # przesuwam oba urzadzenia zeby sprawdzic, czy w tym momencie beda w zasiegu
-        device1.move(timeForMoving)
-        device2.move(timeForMoving)
+        device1.vertex_index = advertiser_vertex_index
+        device1.edge_position = advertiser_edge_position
 
-        # ta funkcja po prostu sprawdza, czy są w zasięgu będąc na swoich aktualnych pozycjach
-
-        distance = self.calculateDistanceBetweenDevices(device1, device2)
-
-        # przywracam obu urzadzeniom pozycje wyjsciowa, bo przeciez nie chcialem ich przesuwac, a jedynie sprawdzic czy beda w zasiegu
-        device1.verticeNumber = advertiserVerticeNumber
-        device1.edgePosition = advertiserEdgePosition
-
-        # to samo dla scanner
-        device2.verticeNumber = scannerVerticeNumber
-        device2.edgePosition = scannerEdgePosition
+        device2.vertex_index = scanner_vertex_index
+        device2.edge_position = scanner_edge_position
 
         return distance
 
-
-    def areDevicesInRangeAfterTime(self, device1, device2, timeForMoving):
-        radioRange = min(device1.radioRange, device2.radioRange)
-        if self.calculateDistanceBetweenDevicesAfterTime(device1, device2, timeForMoving) > radioRange:
+    def are_devices_in_range_after_time(self, device1, device2, time_for_moving):
+        radio_range = min(device1.radio_range, device2.radio_range)
+        if self.calculate_distance_between_devices_after_time(device1, device2, time_for_moving) > radio_range:
             return False
         return True
 
-
-    #jak device.getCoordinatesAfterTime(elapsedTime), ale pamieta juz policzone wyniki w cache (slowniku
-    #przekazanym przez wywolujacego, klucz: (adres urzadzenia, elapsedTime)). Uzywane wylacznie w
-    #getSortedContactMoments: tam ten sam advertiser jest sprawdzany w tej samej chwili wzgledem wielu
-    #roznych scannerow, wiec bez cache jego pozycja byla liczona od nowa (N-1) razy z identycznym wynikiem.
-    #Wynik jest dokladnie taki sam jak bez cache - to tylko unikniecie powtarzania identycznych obliczen
-    def _cachedCoordinatesAfterTime(self, device, elapsedTime, cache):
-        key = (device.address, elapsedTime)
+    def _cached_coordinates_after_time(self, device, elapsed_time, cache):
+        """device.get_coordinates_after_time with results cached under (address, elapsed_time)."""
+        key = (device.address, elapsed_time)
         coordinates = cache.get(key)
         if coordinates is None:
-            coordinates = device.getCoordinatesAfterTime(elapsedTime)
+            coordinates = device.get_coordinates_after_time(elapsed_time)
             cache[key] = coordinates
         return coordinates
 
-
-    def getSortedContactMoments(self, timeStart, timeEnd):
-        contactMoments = []
-        stepSeconds = (timeEnd - timeStart) / 1000.0
-        # OPTYMALIZACJA (bez wplywu na wynik): dla ustalonego advertisera sekwencja chwil rozgloszenia
-        # zalezy tylko od niego (nie od scannera), wiec jego pozycja w danej chwili byla dotychczas liczona
-        # od nowa dla kazdego z (N-1) mozliwych scannerow, zawsze z identycznym wynikiem. Ten slownik
-        # pamieta juz policzone pozycje na caly czas trwania tej funkcji (jeden krok symulacji) - patrz
-        # _cachedCoordinatesAfterTime. Tworzony od nowa przy kazdym wywolaniu, zeby nie trzymac nieaktualnych
-        # pozycji miedzy krokami (devices przemieszczaja sie miedzy wywolaniami przez moveAll)
-        positionCache = {}
-        for advertiser in self.devices.values():  # advertiser
-            for scanner in self.devices.values():  # scanner
+    def get_sorted_contact_moments(self, time_start, time_end):
+        """All (advertisement_time, distance, advertiser, scanner) contacts in [time_start, time_end),
+        sorted by time and then by distance (on a tie, the closer device wins)."""
+        contact_moments = []
+        step_seconds = (time_end - time_start) / 1000.0
+        # positions within this step, shared by all advertiser-scanner pairs
+        position_cache = {}
+        for advertiser in self.devices.values():
+            for scanner in self.devices.values():
                 if advertiser is scanner:
                     continue
 
-                # OPTYMALIZACJA (bez wplywu na wynik): dwa urzadzenia nie moga zblizac sie do siebie szybciej,
-                # niz suma ich predkosci (advertiser.speed + scanner.speed) - to maksimum nieosiagalne dla
-                # zadnej trasy, bo najszybsze mozliwe zblizanie to ruch po linii prostej, prosto na siebie.
-                # Jesli wiec nawet przy tym najlepszym mozliwym tempie (maxPossibleClosingDistance) para nie
-                # zdolalaby wejsc w zasieg w czasie calego kroku (timeEnd - timeStart), to ZADNA pojedyncza
-                # chwila rozgloszenia w tym kroku tez nie moze dac kontaktu - caly ponizszy blok (petla "while"
-                # po wszystkich chwilach rozgloszenia) jest dla tej pary bezpiecznie pomijany.
-                # To jest dowod matematyczny (nierownosc trojkata), a nie przyblizenie - wynik funkcji
-                # pozostaje dokladnie taki sam, zmienia sie tylko to, ile pracy trzeba wykonac, by go uzyskac.
-                currentDistance = self.calculateDistanceBetweenDevices(advertiser, scanner)
-                maxPossibleClosingDistance = (advertiser.speed + scanner.speed) * stepSeconds
-                radioRange = min(advertiser.radioRange, scanner.radioRange)
-                if currentDistance - maxPossibleClosingDistance > radioRange:
+                # the devices cannot approach each other faster than the sum of their speeds, so a pair
+                # that cannot get within range during the whole step is skipped (the result is unchanged)
+                current_distance = self.calculate_distance_between_devices(advertiser, scanner)
+                max_possible_closing_distance = (advertiser.speed + scanner.speed) * step_seconds
+                radio_range = min(advertiser.radio_range, scanner.radio_range)
+                if current_distance - max_possible_closing_distance > radio_range:
                     continue
 
-                advertisementTime = advertiser.getFirstAdvertisementTimeAfter(
-                    timeStart)  # od time_start, wliczajac ten moment
+                advertisement_time = advertiser.get_first_advertisement_time_after(time_start)
 
-                while advertisementTime < timeEnd:  # przedzial otwarty
+                while advertisement_time < time_end:
 
-                    if scanner.isTimeInScanningWindows(
-                            advertisementTime):  # ta funkcja w device sprawdza, czy trafilismy na moment, kiedy trwa skanowanie
+                    if scanner.is_time_in_scanning_window(advertisement_time):
 
-                        elapsedTime = advertisementTime - timeStart
-                        advertiserCoordinates = self._cachedCoordinatesAfterTime(advertiser, elapsedTime, positionCache)
-                        scannerCoordinates = self._cachedCoordinatesAfterTime(scanner, elapsedTime, positionCache)
-                        distanceWhenAdvertisement = math.hypot(scannerCoordinates[0] - advertiserCoordinates[0],
-                                                                scannerCoordinates[1] - advertiserCoordinates[1])
+                        elapsed_time = advertisement_time - time_start
+                        advertiser_coordinates = self._cached_coordinates_after_time(advertiser, elapsed_time, position_cache)
+                        scanner_coordinates = self._cached_coordinates_after_time(scanner, elapsed_time, position_cache)
+                        distance_when_advertisement = math.hypot(scanner_coordinates[0] - advertiser_coordinates[0],
+                                                                 scanner_coordinates[1] - advertiser_coordinates[1])
 
-                        # distanceWhenAdvertisement jest dodawany po to, zeby posortowac po nim rosnaco i przyjmuje, ze jesli dwa urzadzenia maja advertisement w tym samym momencie, to wygrywa ten blizej
-                        if distanceWhenAdvertisement <= radioRange:
-                            contactMoments.append((advertisementTime, distanceWhenAdvertisement, advertiser, scanner))
+                        if distance_when_advertisement <= radio_range:
+                            contact_moments.append((advertisement_time, distance_when_advertisement, advertiser, scanner))
 
-                    advertisementTime += advertiser.advertisingInterval
+                    advertisement_time += advertiser.advertising_interval
 
-        # sortuje najpierw po advertisementTime rosnaco a jesli sa dwa takie same, to po distanceWhenAdvertisement rosnaco
-        contactMoments.sort(key=lambda contactMoment: (contactMoment[0], contactMoment[1]))
-        return contactMoments
+        contact_moments.sort(key=lambda contact_moment: (contact_moment[0], contact_moment[1]))
+        return contact_moments
 
+    def calculate_transmission_time(self, device1, device2, length):
+        transmission_speed = min(device1.transfer_speed, device2.transfer_speed)
+        return length / transmission_speed
 
-    def calculateTransmissionTime(self, device1, device2, length):
-        transmissionSpeed = min(device1.transferSpeed, device2.transferSpeed)
-        return length / transmissionSpeed
+    def charge_transmission_energy(self, sender, receiver, duration_ms):
+        """Charges the energy of a one-way transmission lasting duration_ms and adds the transmitted bytes
+        to bytes_sent/bytes_received (round() removes floating point noise)."""
+        duration_seconds = duration_ms / 1000.0
+        sender.consumed_power += duration_seconds * sender.sending_power_consumption
+        receiver.consumed_power += duration_seconds * receiver.receiving_power_consumption
 
+        transmission_speed = min(sender.transfer_speed, receiver.transfer_speed)
+        length = round(duration_ms * transmission_speed)
+        sender.bytes_sent += length
+        receiver.bytes_received += length
 
-    #dolicza koszt energetyczny jednostronnej transmisji: sender placi sendingPowerConsumption,
-    #receiver placi receivingPowerConsumption, oba za durationMs (w milisekundach). Odtwarza tez liczbe
-    #faktycznie przeslanych bajtow (durationMs * predkosc) i dolicza ja do bytesSent/bytesReceived -
-    #to dokladna odwrotnosc calculateTransmissionTime (dlugosc / predkosc = czas), wiec round() tylko
-    #usuwa znikomy szum zmiennoprzecinkowy z tej odwrotnej operacji, odtwarzajac oryginalna (calkowita) dlugosc
-    def chargeTransmissionEnergy(self, sender, receiver, durationMs):
-        durationSeconds = durationMs / 1000.0
-        sender.consumedPower += durationSeconds * sender.sendingPowerConsumption
-        receiver.consumedPower += durationSeconds * receiver.receivingPowerConsumption
-
-        transmissionSpeed = min(sender.transferSpeed, receiver.transferSpeed)
-        length = round(durationMs * transmissionSpeed)
-        sender.bytesSent += length
-        receiver.bytesReceived += length
-
-
-    #dolicza do consumedPower danego urzadzenia koszt skanowania, rozglaszania i wylaczonego radia za czas,
-    #jaki uplynal od jego lastEnergyUpdateTime do currentTime (nie caly krok na raz) - dzieki temu moze byc
-    #wywolywana wielokrotnie w trakcie jednego kroku (patrz exchangeMessages, ktore wywoluje to dla kazdego
-    #kontaktu, zanim sprawdzi hasRunOutOfEnergy), a koszt bazowy jest wtedy na biezaco uwzgledniany w kazdym
-    #momencie kontaktu, a nie tylko na koncu/poczatku calego kroku. Bezpieczna do wielokrotnego wywolania -
-    #kazde wywolanie dolicza tylko przyrost od ostatniego razu. Urzadzenie juz wylaczone (patrz
-    #shutDownDevicesWithoutEnergy) ma radio calkowicie wygaszone - nie nalicza nic dalej
-    def _accrueBaselineEnergy(self, device, currentTime):
-        elapsedSeconds = (currentTime - device.lastEnergyUpdateTime) / 1000.0
-        device.lastEnergyUpdateTime = currentTime
-        if elapsedSeconds <= 0:
+    def _accrue_baseline_energy(self, device, current_time):
+        """Charges the cost of scanning, advertising and the idle radio from last_energy_update_time to
+        current_time. Safe to call many times per step; a device that has been shut down is not charged."""
+        elapsed_seconds = (current_time - device.last_energy_update_time) / 1000.0
+        device.last_energy_update_time = current_time
+        if elapsed_seconds <= 0:
             return
-        if self.shutDownDevicesWithoutEnergy and device.hasRunOutOfEnergy():
+        if self.shut_down_devices_without_energy and device.has_run_out_of_energy():
             return
 
-        scanFraction = device.scanDuration / device.scanInterval
+        scan_fraction = device.scan_duration / device.scan_interval
 
-        scanCost = scanFraction * elapsedSeconds * device.receivingPowerConsumption
-        advertisementCount = elapsedSeconds / (device.advertisingInterval / 1000.0)
-        advertisingCost = advertisementCount * device.singleAdvertisingConsumption
-        radioOffCost = (1.0 - scanFraction) * elapsedSeconds * device.radioOffPowerConsumption
+        scan_cost = scan_fraction * elapsed_seconds * device.receiving_power_consumption
+        advertisement_count = elapsed_seconds / (device.advertising_interval / 1000.0)
+        advertising_cost = advertisement_count * device.single_advertising_consumption
+        radio_off_cost = (1.0 - scan_fraction) * elapsed_seconds * device.radio_off_power_consumption
 
-        device.consumedPower += scanCost + advertisingCost + radioOffCost
+        device.consumed_power += scan_cost + advertising_cost + radio_off_cost
 
-
-    #dolicza koszt bazowy (patrz _accrueBaselineEnergy) kazdemu urzadzeniu do currentTime - "siec
-    #bezpieczenstwa" wywolywana raz na krok symulacji z application.py, zeby nadrobic urzadzenia, ktore
-    #w tym kroku nie mialy zadnego kontaktu (i tak nie zostaly jeszcze doliczone przez exchangeMessages)
-    def updateEnergyMetrics(self, currentTime):
+    def update_energy_metrics(self, current_time):
+        """Charges the baseline energy cost of every device up to current_time; called once per step."""
         for device in self.devices.values():
-            self._accrueBaselineEnergy(device, currentTime)
+            self._accrue_baseline_energy(device, current_time)
 
+    def get_power_consumption(self):
+        """{address: energy consumed since t=0 in uAh}"""
+        return {address: device.consumed_power for address, device in self.devices.items()}
 
-    #zwraca {adres urzadzenia: consumedPower} dla wszystkich urzadzen - zuzycie energii skumulowane od t=0, w uAh
-    def getPowerConsumption(self):
-        return {address: device.consumedPower for address, device in self.devices.items()}
-
-
-    #dla kazdego urzadzenia: (faktyczne consumedPower od t=0) - (consumedPower, jakie by bylo, gdyby caly
-    #czas od t=0 do currentTime radio bylo wylaczone, czyli liczone wylacznie jako radioOffPowerConsumption).
-    #Izoluje w ten sposob koszt energetyczny samego dzialania protokolu (skanowanie/rozglaszanie/transmisje)
-    #od kosztu bazowego, ktory i tak zostalby poniesiony. Baseline liczony tak samo (w sekundach), jak
-    #updateEnergyMetrics liczy radioOffCost, zeby obie wielkosci byly ze soba porownywalne
-    def _communicationEnergyCosts(self, currentTime):
-        elapsedSeconds = currentTime / 1000.0
+    def _communication_energy_costs(self, current_time):
+        """Energy consumed by every device minus what it would have consumed with the radio off all the time."""
+        elapsed_seconds = current_time / 1000.0
         return [
-            device.consumedPower - device.radioOffPowerConsumption * elapsedSeconds
+            device.consumed_power - device.radio_off_power_consumption * elapsed_seconds
             for device in self.devices.values()
         ]
 
-
-    #srednie (po wszystkich urzadzeniach) zuzycie energii przeznaczonej na komunikacje (w uAh) od t=0 -
-    #patrz _communicationEnergyCosts
-    def getAverageCommunicationEnergyCost(self, currentTime):
-        costs = self._communicationEnergyCosts(currentTime)
+    def get_average_communication_energy_cost(self, current_time):
+        costs = self._communication_energy_costs(current_time)
         if not costs:
             return 0.0
         return sum(costs) / len(costs)
 
-
-    #wariancja zuzycia energii przeznaczonej na komunikacje (patrz getAverageCommunicationEnergyCost) po
-    #wszystkich urzadzeniach (populacyjna - liczona po wszystkich, nie po probie)
-    def getCommunicationEnergyCostVariance(self, currentTime):
-        costs = self._communicationEnergyCosts(currentTime)
+    # all variances below are population variances
+    def get_communication_energy_cost_variance(self, current_time):
+        costs = self._communication_energy_costs(current_time)
         if not costs:
             return 0.0
         average = sum(costs) / len(costs)
         return sum((cost - average) ** 2 for cost in costs) / len(costs)
 
-
-    #srednia (po wszystkich urzadzeniach) liczba bajtow wyslanych/odebranych od t=0 - prostsza, mniej
-    #"naciagana" alternatywa/dopelnienie metryk energetycznych (patrz Device.bytesSent/bytesReceived,
-    #Simulation.chargeTransmissionEnergy)
-    def getAverageBytesSent(self):
+    def get_average_bytes_sent(self):
         if not self.devices:
             return 0.0
-        return sum(device.bytesSent for device in self.devices.values()) / len(self.devices)
+        return sum(device.bytes_sent for device in self.devices.values()) / len(self.devices)
 
-
-    #wariancja liczby bajtow wyslanych (patrz getAverageBytesSent) po wszystkich urzadzeniach
-    #(populacyjna - liczona po wszystkich, nie po probie)
-    def getBytesSentVariance(self):
+    def get_bytes_sent_variance(self):
         if not self.devices:
             return 0.0
-        values = [device.bytesSent for device in self.devices.values()]
+        values = [device.bytes_sent for device in self.devices.values()]
         average = sum(values) / len(values)
         return sum((value - average) ** 2 for value in values) / len(values)
 
-
-    #jak getAverageBytesSent, ale dla bajtow odebranych
-    def getAverageBytesReceived(self):
+    def get_average_bytes_received(self):
         if not self.devices:
             return 0.0
-        return sum(device.bytesReceived for device in self.devices.values()) / len(self.devices)
+        return sum(device.bytes_received for device in self.devices.values()) / len(self.devices)
 
-
-    #jak getBytesSentVariance, ale dla bajtow odebranych
-    def getBytesReceivedVariance(self):
+    def get_bytes_received_variance(self):
         if not self.devices:
             return 0.0
-        values = [device.bytesReceived for device in self.devices.values()]
+        values = [device.bytes_received for device in self.devices.values()]
         average = sum(values) / len(values)
         return sum((value - average) ** 2 for value in values) / len(values)
 
-
-    #odsetek (0.0-1.0) urzadzen, ktore juz wyczerpaly baterie (Device.hasRunOutOfEnergy). Sama wartosc ma
-    #sens tylko, gdy shutDownDevicesWithoutEnergy=True - inaczej wyczerpanie baterii nie ma zadnych
-    #konsekwencji (patrz metrics.py, ktore z tego powodu wypisuje ta metryke tylko wtedy warunkowo)
-    def getDeadDeviceRatio(self):
+    def get_dead_device_ratio(self):
+        """Share of devices that have run out of energy (meaningful only with shut_down_devices_without_energy)."""
         if not self.devices:
             return 0.0
-        deadCount = sum(1 for device in self.devices.values() if device.hasRunOutOfEnergy())
-        return deadCount / len(self.devices)
+        dead_count = sum(1 for device in self.devices.values() if device.has_run_out_of_energy())
+        return dead_count / len(self.devices)
 
+    def _count_available_individual_messages(self, current_time):
+        return sum(1 for available_from in self._message_available_from.values() if available_from <= current_time)
 
-    #liczba wiadomosci indywidualnych, ktore sa juz dostepne (availableFrom <= currentTime) - mianownik
-    #wspolczynnikow dostarczenia indywidualnego
-    def _countAvailableIndividualMessages(self, currentTime):
-        return sum(1 for availableFrom in self._messageAvailableFrom.values() if availableFrom <= currentTime)
-
-
-    #(liczba dostarczonych wiadomosci indywidualnych) / (liczba juz dostepnych wiadomosci indywidualnych).
-    #Kazda wiadomosc liczy sie najwyzej raz, niezaleznie od liczby kopii/ponownych dostarczen
-    def getIndividualDeliveryRatio(self, currentTime):
-        availableCount = self._countAvailableIndividualMessages(currentTime)
-        if availableCount == 0:
+    def get_individual_delivery_ratio(self, current_time):
+        """Delivered / available individual messages; each message counts at most once."""
+        available_count = self._count_available_individual_messages(current_time)
+        if available_count == 0:
             return 0.0
-        return len(self._deliveredAt) / availableCount
+        return len(self._delivered_at) / available_count
 
-
-    #jak getIndividualDeliveryRatio, ale liczy tylko te wiadomosci, dla ktorych potwierdzenie odbioru
-    #wrocilo do nadawcy
-    def getIndividualConfirmedDeliveryRatio(self, currentTime):
-        availableCount = self._countAvailableIndividualMessages(currentTime)
-        if availableCount == 0:
+    def get_individual_confirmed_delivery_ratio(self, current_time):
+        """Like get_individual_delivery_ratio, but counts only messages whose acknowledgement reached the sender."""
+        available_count = self._count_available_individual_messages(current_time)
+        if available_count == 0:
             return 0.0
-        return len(self._acknowledgedAt) / availableCount
+        return len(self._acknowledged_at) / available_count
 
-
-    #czas (w ms), jaki kazda juz dostepna wiadomosc indywidualna spedzila dotychczas w sieci: od momentu
-    #gdy stala sie dostepna (availableFrom) do jej pierwszego dostarczenia (jesli juz dostarczona) albo do
-    #currentTime (jesli jeszcze nie - czas wciaz rosnie) - patrz getAverageIndividualTimeInNetwork/
-    #getIndividualTimeInNetworkVariance
-    def _individualTimeInNetworkDurations(self, currentTime):
+    def _individual_time_in_network_durations(self, current_time):
+        """Time (ms) each available individual message has spent in the network: until its first
+        delivery or, if not delivered yet, until current_time."""
         return [
-            self._deliveredAt.get(key, currentTime) - availableFrom
-            for key, availableFrom in self._messageAvailableFrom.items()
-            if availableFrom <= currentTime
+            self._delivered_at.get(key, current_time) - available_from
+            for key, available_from in self._message_available_from.items()
+            if available_from <= current_time
         ]
 
-
-    #sredni czas (w ms), jaki kazda juz dostepna wiadomosc indywidualna spedzila dotychczas w sieci.
-    #W przeciwienstwie do getAverageIndividualDeliveryTime liczy WSZYSTKIE juz dostepne wiadomosci, nie
-    #tylko dostarczone - ma wiec sens liczony na biezaco, w trakcie trwania symulacji
-    def getAverageIndividualTimeInNetwork(self, currentTime):
-        durations = self._individualTimeInNetworkDurations(currentTime)
+    def get_average_individual_time_in_network(self, current_time):
+        durations = self._individual_time_in_network_durations(current_time)
         if not durations:
             return 0.0
         return sum(durations) / len(durations)
 
-
-    #wariancja czasu w sieci (patrz getAverageIndividualTimeInNetwork) po wszystkich juz dostepnych
-    #wiadomosciach indywidualnych (populacyjna - liczona po wszystkich, nie po probie)
-    def getIndividualTimeInNetworkVariance(self, currentTime):
-        durations = self._individualTimeInNetworkDurations(currentTime)
+    def get_individual_time_in_network_variance(self, current_time):
+        durations = self._individual_time_in_network_durations(current_time)
         if not durations:
             return 0.0
         average = sum(durations) / len(durations)
         return sum((duration - average) ** 2 for duration in durations) / len(durations)
 
-
-    #sredni czas (w ms), jaki zajelo dostarczenie wiadomosci indywidualnej - od momentu gdy stala sie
-    #dostepna (availableFrom) do momentu jej pierwszego dostarczenia do adresata. Liczony tylko dla
-    #wiadomosci, ktore juz zostaly dostarczone, wiec ma sens dopiero na koniec symulacji (patrz metrics.py) -
-    #w jej trakcie wiadomosci wciaz w drodze sa tu po prostu niewidoczne, co moze dawac zwodniczo niski wynik
-    def getAverageIndividualDeliveryTime(self):
-        if not self._deliveredAt:
+    def get_average_individual_delivery_time(self):
+        """Average delivery time (ms) of the delivered individual messages. Messages still in transit
+        are ignored, so the value is meaningful only at the end of the simulation."""
+        if not self._delivered_at:
             return 0.0
-        totalTime = sum(deliveredTime - self._messageAvailableFrom[key] for key, deliveredTime in self._deliveredAt.items())
-        return totalTime / len(self._deliveredAt)
+        total_time = sum(delivered_time - self._message_available_from[key] for key, delivered_time in self._delivered_at.items())
+        return total_time / len(self._delivered_at)
 
+    def _count_group_members(self, group_address):
+        if group_address not in self._group_member_count_cache:
+            self._group_member_count_cache[group_address] = sum(
+                1 for device in self.devices.values() if device.group_address == group_address)
+        return self._group_member_count_cache[group_address]
 
-    #liczba urzadzen z danym groupAddress - cache, bo self.devices sie nie zmienia po addDevicesFromFile
-    def _countGroupMembers(self, groupAddress):
-        if groupAddress not in self._groupMemberCountCache:
-            self._groupMemberCountCache[groupAddress] = sum(
-                1 for device in self.devices.values() if device.groupAddress == groupAddress)
-        return self._groupMemberCountCache[groupAddress]
-
-
-    #liczba czlonkow grupy groupAddress, do ktorych senderAddress faktycznie musi dostarczyc wiadomosc -
-    #bez samego nadawcy, jesli jest czlonkiem tej grupy (on juz posiada to, co sam wyslal)
-    def _countGroupMessageTargets(self, senderAddress, groupAddress):
-        total = self._countGroupMembers(groupAddress)
-        senderDevice = self.devices.get(senderAddress)
-        if senderDevice is not None and senderDevice.groupAddress == groupAddress:
+    def _count_group_message_targets(self, sender_address, group_address):
+        """Group members the message must reach, excluding the sender if it is a member."""
+        total = self._count_group_members(group_address)
+        sender_device = self.devices.get(sender_address)
+        if sender_device is not None and sender_device.group_address == group_address:
             total -= 1
         return total
 
+    def _count_available_group_messages(self, current_time):
+        return sum(1 for available_from in self._group_message_available_from.values() if available_from <= current_time)
 
-    #liczba wiadomosci grupowych, ktore sa juz dostepne (availableFrom <= currentTime) - mianownik
-    #getGroupDeliveryRatio i podstawa getAverageGroupReachRatio
-    def _countAvailableGroupMessages(self, currentTime):
-        return sum(1 for availableFrom in self._groupMessageAvailableFrom.values() if availableFrom <= currentTime)
-
-
-    #(liczba pakietow grupowych, ktore dotarly do WSZYSTKICH czlonkow swojej grupy) / (liczba pakietow
-    #grupowych, ktore sa juz dostepne). Analogicznie do getIndividualDeliveryRatio, ale caly pakiet liczy sie jako
-    #dostarczony tylko wtedy, gdy dotarl do kazdego adresata z grupy, nie tylko jednego
-    def getGroupDeliveryRatio(self, currentTime):
-        availableCount = self._countAvailableGroupMessages(currentTime)
-        if availableCount == 0:
+    def get_group_delivery_ratio(self, current_time):
+        """Group messages that reached all members of their group / available group messages."""
+        available_count = self._count_available_group_messages(current_time)
+        if available_count == 0:
             return 0.0
-        return len(self._groupMessageDeliveredToAllAt) / availableCount
+        return len(self._group_message_delivered_to_all_at) / available_count
 
-
-    #dla kazdego juz dostepnego pakietu grupowego procent czlonkow jego grupy (0.0-1.0), do ktorych
-    #dotychczas dotarl - patrz getAverageGroupReachRatio/getGroupReachRatioVariance
-    def _groupReachRatios(self, currentTime):
-        reachRatios = []
-        for key, availableFrom in self._groupMessageAvailableFrom.items():
-            if availableFrom > currentTime:
+    def _group_reach_ratios(self, current_time):
+        """For every available group message, the fraction of its target members reached so far."""
+        reach_ratios = []
+        for key, available_from in self._group_message_available_from.items():
+            if available_from > current_time:
                 continue
 
-            senderAddress, _ = key
-            targetCount = self._countGroupMessageTargets(senderAddress, self._groupMessageTargetGroup[key])
-            if targetCount == 0:
-                reachRatios.append(1.0)  # nie ma adresatow poza nadawca - formalnie w pelni dostarczone
+            sender_address, _ = key
+            target_count = self._count_group_message_targets(sender_address, self._group_message_target_group[key])
+            if target_count == 0:
+                reach_ratios.append(1.0)  # no members other than the sender
                 continue
 
-            reachedCount = len(self._groupMessageReceivedBy.get(key, ()))
-            reachRatios.append(reachedCount / targetCount)
-        return reachRatios
+            reached_count = len(self._group_message_received_by.get(key, ()))
+            reach_ratios.append(reached_count / target_count)
+        return reach_ratios
 
-
-    #dla kazdego juz dostepnego pakietu grupowego liczy procent czlonkow jego grupy (0.0-1.0), do ktorych
-    #dotychczas dotarl, a nastepnie zwraca srednia z tych wartosci po wszystkich takich pakietach
-    def getAverageGroupReachRatio(self, currentTime):
-        reachRatios = self._groupReachRatios(currentTime)
-        if not reachRatios:
+    def get_average_group_reach_ratio(self, current_time):
+        reach_ratios = self._group_reach_ratios(current_time)
+        if not reach_ratios:
             return 0.0
-        return sum(reachRatios) / len(reachRatios)
+        return sum(reach_ratios) / len(reach_ratios)
 
-
-    #wariancja procentu czlonkow grupy osiagnietego przez pakiet (patrz getAverageGroupReachRatio) po
-    #wszystkich juz dostepnych pakietach grupowych (populacyjna - liczona po wszystkich, nie po probie)
-    def getGroupReachRatioVariance(self, currentTime):
-        reachRatios = self._groupReachRatios(currentTime)
-        if not reachRatios:
+    def get_group_reach_ratio_variance(self, current_time):
+        reach_ratios = self._group_reach_ratios(current_time)
+        if not reach_ratios:
             return 0.0
-        average = sum(reachRatios) / len(reachRatios)
-        return sum((ratio - average) ** 2 for ratio in reachRatios) / len(reachRatios)
+        average = sum(reach_ratios) / len(reach_ratios)
+        return sum((ratio - average) ** 2 for ratio in reach_ratios) / len(reach_ratios)
 
-
-    #zajetosc pamieci (0.0-1.0) kazdego urzadzenia w chwili currentTime: (pojemnosc - wolna pamiec) / pojemnosc.
-    #Wolna pamiec (getAvailableMemory) uwzglednia zarowno pakiety faktycznie przechowywane, jak i pamiec
-    #zarezerwowana na trwajaca wymiane (patrz Device.consumeMemory/freeMemory)
-    def _getMemoryUsageRatios(self, currentTime):
+    def _get_memory_usage_ratios(self, current_time):
+        """Memory usage (0-1) of every device, including memory reserved for the ongoing exchange."""
         return [
-            (device.availableMemory - device.getAvailableMemory(currentTime)) / device.availableMemory
+            (device.available_memory - device.get_available_memory(current_time)) / device.available_memory
             for device in self.devices.values()
         ]
 
-
-    #srednia zajetosc pamieci (0.0-1.0) po wszystkich urzadzeniach
-    def getAverageMemoryUsage(self, currentTime):
-        usageRatios = self._getMemoryUsageRatios(currentTime)
-        if not usageRatios:
+    def get_average_memory_usage(self, current_time):
+        usage_ratios = self._get_memory_usage_ratios(current_time)
+        if not usage_ratios:
             return 0.0
-        return sum(usageRatios) / len(usageRatios)
+        return sum(usage_ratios) / len(usage_ratios)
 
-
-    #wariancja zajetosci pamieci po wszystkich urzadzeniach (populacyjna, bo liczymy po calej populacji
-    #urzadzen w symulacji, a nie po probie)
-    def getMemoryUsageVariance(self, currentTime):
-        usageRatios = self._getMemoryUsageRatios(currentTime)
-        if not usageRatios:
+    def get_memory_usage_variance(self, current_time):
+        usage_ratios = self._get_memory_usage_ratios(current_time)
+        if not usage_ratios:
             return 0.0
-        average = sum(usageRatios) / len(usageRatios)
-        return sum((usage - average) ** 2 for usage in usageRatios) / len(usageRatios)
+        average = sum(usage_ratios) / len(usage_ratios)
+        return sum((usage - average) ** 2 for usage in usage_ratios) / len(usage_ratios)
 
-
-    #odsetek (0.0-1.0) urzadzen, ktorych pamiec jest zajeta w ponad highUsageThreshold (domyslnie 90%)
-    def getHighMemoryUsageDeviceRatio(self, currentTime, highUsageThreshold=0.9):
-        usageRatios = self._getMemoryUsageRatios(currentTime)
-        if not usageRatios:
+    def get_high_memory_usage_device_ratio(self, current_time, high_usage_threshold=0.9):
+        """Share of devices whose memory usage exceeds high_usage_threshold."""
+        usage_ratios = self._get_memory_usage_ratios(current_time)
+        if not usage_ratios:
             return 0.0
-        highUsageCount = sum(1 for usage in usageRatios if usage > highUsageThreshold)
-        return highUsageCount / len(usageRatios)
+        high_usage_count = sum(1 for usage in usage_ratios if usage > high_usage_threshold)
+        return high_usage_count / len(usage_ratios)
 
+    def max_records_under_mtu(self, header_size, record_size):
+        """Number of whole fixed-size records that fit in one packet; the rest waits for the next contact."""
+        return max(0, (self.packet_length_limit - header_size) // record_size)
 
-    #MTU (patrz self.packetLengthLimit): pakiet zlozony z naglowka (headerSize bajtow) i listy rekordow
-    #o stalym rozmiarze recordSize kazdy nigdy nie moze dzielic rekordu - jesli caly rekord by sie nie
-    #zmiescil, jest w calosci odkladany na nastepna okazje komunikacyjna (tu: po prostu nie trafia do
-    #listy/liczby wyslanej w tej turze - pozostaje do ponownego rozpatrzenia przy kolejnym kontakcie)
-    def maxRecordsUnderMtu(self, headerSize, recordSize):
-        return max(0, (self.packetLengthLimit - headerSize) // recordSize)
+    def cap_records_to_mtu(self, records, header_size, record_size):
+        """Truncates the list to max_records_under_mtu, keeping its order."""
+        return records[:self.max_records_under_mtu(header_size, record_size)]
 
+    def cap_record_count_to_mtu(self, count, header_size, record_size):
+        """Like cap_records_to_mtu, for a record count (info packets)."""
+        return min(count, self.max_records_under_mtu(header_size, record_size))
 
-    #jak maxRecordsUnderMtu, ale od razu obcina podana liste rekordow (zachowujac jej dotychczasowa
-    #kolejnosc/priorytetyzacje - obcinane sa te na koncu listy)
-    def capRecordsToMtu(self, records, headerSize, recordSize):
-        return records[:self.maxRecordsUnderMtu(headerSize, recordSize)]
+    def announce_transfer_count(self, advertiser, scanner, current_time):
+        """Both devices announce a 2-byte count of the packets they are going to send (advertiser first).
+        Used where no offer or info packet precedes the transfer."""
+        advertiser_count_time = self.calculate_transmission_time(advertiser, scanner, 2)
+        self.charge_transmission_energy(advertiser, scanner, advertiser_count_time)
+        current_time += advertiser_count_time
 
+        scanner_count_time = self.calculate_transmission_time(advertiser, scanner, 2)
+        self.charge_transmission_energy(scanner, advertiser, scanner_count_time)
+        current_time += scanner_count_time
 
-    #jak capRecordsToMtu, ale gdy mamy tylko liczbe rekordow (np. info packet, ktory nie niesie
-    #faktycznej listy, tylko jej rozmiar - patrz getInfoPacketLength/getOneTokenInfoPacketLength)
-    def capRecordCountToMtu(self, count, headerSize, recordSize):
-        return min(count, self.maxRecordsUnderMtu(headerSize, recordSize))
+        return current_time
 
+    def transmit_direct_packets(self, sender, receiver, packets_addressed_to_scanner, packets_addressed_to_advertiser,
+                                current_time, time_start, is_removing_allowed, remove_from_sender=True):
+        """Sends the packets alternately, sender (advertiser) first; when one side has nothing left, the other continues.
 
-    #uzywane tylko tam, gdzie transmisja nie jest poprzedzona wlasnym pakietem ofertowym/informacyjnym
-    #niosacym juz 2-bajtowe pole packets_amount (np. przed pakietami jednotokenowymi w fazie optymalizacji) -
-    #obie strony ogłaszają sobie wtedy 2-bajtowa liczbe pakietow, ktore zamierzaja wyslac - advertiser pierwszy, potem scanner
-    def announceTransferCount(self, advertiser, scanner, currentTime):
-        advertiserCountTime = self.calculateTransmissionTime(advertiser, scanner, 2)
-        self.chargeTransmissionEnergy(advertiser, scanner, advertiserCountTime)
-        currentTime += advertiserCountTime
-
-        scannerCountTime = self.calculateTransmissionTime(advertiser, scanner, 2)
-        self.chargeTransmissionEnergy(scanner, advertiser, scannerCountTime)
-        currentTime += scannerCountTime
-
-        return currentTime
-
-
-    def transmitDirectPackets(self, sender, receiver, packetsAddressedToScanner, packetsAddressedToAdvertiser, currentTime, timeStart, isRemovingAllowed, removeFromSender=True):
-        addressedToScannerPacketsCounter = 0
-        addressedToAdvertiserPacketsCounter = 0
+        With remove_from_sender the packet is moved, otherwise only a copy is sent. If the devices go out of
+        range, the last transfer is undone and the transmission stops. Returns the time after the transmission.
+        """
+        addressed_to_scanner_packets_counter = 0
+        addressed_to_advertiser_packets_counter = 0
         i = 0
-        while addressedToScannerPacketsCounter < len(
-                packetsAddressedToScanner) or addressedToAdvertiserPacketsCounter < len(packetsAddressedToAdvertiser):
+        while (addressed_to_scanner_packets_counter < len(packets_addressed_to_scanner)
+               or addressed_to_advertiser_packets_counter < len(packets_addressed_to_advertiser)):
 
-            # zrzut stanu do ew. wycofania (patrz nizej) - tylko consumedPower i bytesSent/bytesReceived
-            # obu urzadzen (zwykle liczby, oba doliczane przez chargeTransmissionEnergy dla TEGO transferu).
-            # Lista packets NIE jest tu kopiowana - addPacketIfMemoryAvailable zwraca (czyDodano,
-            # eksmitowanePakiety), co pozwala wycofanie zrobic precyzyjnie (patrz nizej), bez kopiowania
-            # czegokolwiek proporcjonalnego do liczby pakietow urzadzenia
-            senderConsumedPowerSnapshot = sender.consumedPower
-            receiverConsumedPowerSnapshot = receiver.consumedPower
-            senderBytesSentSnapshot = sender.bytesSent
-            senderBytesReceivedSnapshot = sender.bytesReceived
-            receiverBytesSentSnapshot = receiver.bytesSent
-            receiverBytesReceivedSnapshot = receiver.bytesReceived
+            # state needed to undo this transfer
+            sender_consumed_power_snapshot = sender.consumed_power
+            receiver_consumed_power_snapshot = receiver.consumed_power
+            sender_bytes_sent_snapshot = sender.bytes_sent
+            sender_bytes_received_snapshot = sender.bytes_received
+            receiver_bytes_sent_snapshot = receiver.bytes_sent
+            receiver_bytes_received_snapshot = receiver.bytes_received
 
-            advertiserHasPacketLeft = addressedToScannerPacketsCounter < len(packetsAddressedToScanner)
-            scannerHasPacketLeft = addressedToAdvertiserPacketsCounter < len(packetsAddressedToAdvertiser)
+            advertiser_has_packet_left = addressed_to_scanner_packets_counter < len(packets_addressed_to_scanner)
+            scanner_has_packet_left = addressed_to_advertiser_packets_counter < len(packets_addressed_to_advertiser)
 
-            # advertisers turn (o ile ma jeszcze co wyslac - jesli nie, ture przejmuje scanner, i odwrotnie)
-            if (i % 2 == 0 and advertiserHasPacketLeft) or not scannerHasPacketLeft:
-                packet = packetsAddressedToScanner[addressedToScannerPacketsCounter]
-                transmissionTime = self.calculateTransmissionTime(sender, receiver, packet.getTransmissionLength())
-                self.chargeTransmissionEnergy(sender, receiver, transmissionTime)  # sender wysyla do receiver
-                currentTime += transmissionTime
+            # advertiser's turn
+            if (i % 2 == 0 and advertiser_has_packet_left) or not scanner_has_packet_left:
+                packet = packets_addressed_to_scanner[addressed_to_scanner_packets_counter]
+                transmission_time = self.calculate_transmission_time(sender, receiver, packet.get_transmission_length())
+                self.charge_transmission_energy(sender, receiver, transmission_time)
+                current_time += transmission_time
 
-                oldAvailableFrom = packet.availableFrom
-                # funkcja ta: sprawdza, czy pakiet miesci sie w pamieci urzadzenia. Jesli tak, dodaje, jesli nie, probuje usunac pakiety ponizej limitu (chroniac te adresowane do sender/sender.groupAddress - patrz addPacketIfMemoryAvailable). Jesli nie przynosi to skutku, pakiet przepada. Po zakonczeniu aktualizuje zuzycie pamieci. Pakiet staje sie dostepny u odbiorcy od currentTime
-                wasAdded, evicted = receiver.addPacketIfMemoryAvailable(packet, currentTime, isRemovingAllowed,
-                                                     self.checkEvictionFeasibilityBeforeRemoving,
-                                                     protectedAddress=sender.address, protectedGroupAddress=sender.groupAddress)
-                addedToDevice, removedFromDevice, removedFromIndex = receiver, None, None
+                old_available_from = packet.available_from
+                was_added, evicted = receiver.add_packet_if_memory_available(packet, current_time, is_removing_allowed,
+                                                                             self.check_eviction_feasibility_before_removing,
+                                                                             protected_address=sender.address,
+                                                                             protected_group_address=sender.group_address)
+                added_to_device, removed_from_device, removed_from_index = receiver, None, None
 
-                # funkcja ta usuwa pakiet i aktualizuje zajetosc pamieci (pomijane, gdy nadawca ma zostac swoja kopia, np. przy sprayowaniu)
-                if removeFromSender:
-                    removedFromIndex = sender.packets.index(packet)  # patrz komentarz o wycofaniu nizej
-                    sender.removePacket(packet)
-                    removedFromDevice = sender
+                if remove_from_sender:
+                    removed_from_index = sender.packets.index(packet)
+                    sender.remove_packet(packet)
+                    removed_from_device = sender
 
-                addressedToScannerPacketsCounter += 1
+                addressed_to_scanner_packets_counter += 1
 
-
-            # scanners turn
+            # scanner's turn
             else:
-                packet = packetsAddressedToAdvertiser[addressedToAdvertiserPacketsCounter]
-                transmissionTime = self.calculateTransmissionTime(sender, receiver, packet.getTransmissionLength())
-                self.chargeTransmissionEnergy(receiver, sender, transmissionTime)  # receiver wysyla do sender
-                currentTime += transmissionTime
+                packet = packets_addressed_to_advertiser[addressed_to_advertiser_packets_counter]
+                transmission_time = self.calculate_transmission_time(sender, receiver, packet.get_transmission_length())
+                self.charge_transmission_energy(receiver, sender, transmission_time)
+                current_time += transmission_time
 
-                oldAvailableFrom = packet.availableFrom
-                wasAdded, evicted = sender.addPacketIfMemoryAvailable(packet, currentTime, isRemovingAllowed,
-                                                   self.checkEvictionFeasibilityBeforeRemoving,
-                                                   protectedAddress=receiver.address, protectedGroupAddress=receiver.groupAddress)
-                addedToDevice, removedFromDevice, removedFromIndex = sender, None, None
-                if removeFromSender:
-                    removedFromIndex = receiver.packets.index(packet)  # patrz komentarz o wycofaniu nizej
-                    receiver.removePacket(packet)
-                    removedFromDevice = receiver
+                old_available_from = packet.available_from
+                was_added, evicted = sender.add_packet_if_memory_available(packet, current_time, is_removing_allowed,
+                                                                           self.check_eviction_feasibility_before_removing,
+                                                                           protected_address=receiver.address,
+                                                                           protected_group_address=receiver.group_address)
+                added_to_device, removed_from_device, removed_from_index = sender, None, None
+                if remove_from_sender:
+                    removed_from_index = receiver.packets.index(packet)
+                    receiver.remove_packet(packet)
+                    removed_from_device = receiver
 
-                addressedToAdvertiserPacketsCounter += 1
+                addressed_to_advertiser_packets_counter += 1
 
-            # jezeli urzadzenia opuscily swoj zasieg, to wycofaj zmiany i zerwij petle (odejmuje timeStart,
-            # bo to jest moment, w ktorym stoja urzadzenia). Przywracamy precyzyjnie tylko to, co ten blok
-            # faktycznie zmienil - odwrotnosc kazdej z operacji wykonanych wyzej - a nie cala liste packets.
-            # Eksmitowane/usuniete pakiety wracaja na SWOJA DOKLADNA, oryginalna pozycje (nie na koniec listy) -
-            # w wielu miejscach kodu stabilne sortowanie po tokensAmount rozstrzyga remisy wg wzglednej
-            # kolejnosci w packets, wiec jakakolwiek inna kolejnosc zmienia wynik symulacji, mimo ze zbior
-            # pakietow jest ten sam
-            if not self.areDevicesInRangeAfterTime(sender, receiver, currentTime - timeStart):
-                if wasAdded:
-                    addedToDevice.packets.remove(packet)
-                    packet.availableFrom = oldAvailableFrom
-                for index, evictedPacket in reversed(evicted):
-                    addedToDevice.packets.insert(index, evictedPacket)
-                if removedFromDevice is not None:
-                    removedFromDevice.packets.insert(removedFromIndex, packet)
-                sender.consumedPower = senderConsumedPowerSnapshot
-                receiver.consumedPower = receiverConsumedPowerSnapshot
-                sender.bytesSent = senderBytesSentSnapshot
-                sender.bytesReceived = senderBytesReceivedSnapshot
-                receiver.bytesSent = receiverBytesSentSnapshot
-                receiver.bytesReceived = receiverBytesReceivedSnapshot
+            # out of range: undo exactly what this transfer changed and stop. Packets go back to their
+            # original positions, because stable sorts by tokens_amount break ties by list order
+            if not self.are_devices_in_range_after_time(sender, receiver, current_time - time_start):
+                if was_added:
+                    added_to_device.packets.remove(packet)
+                    packet.available_from = old_available_from
+                for index, evicted_packet in reversed(evicted):
+                    added_to_device.packets.insert(index, evicted_packet)
+                if removed_from_device is not None:
+                    removed_from_device.packets.insert(removed_from_index, packet)
+                sender.consumed_power = sender_consumed_power_snapshot
+                receiver.consumed_power = receiver_consumed_power_snapshot
+                sender.bytes_sent = sender_bytes_sent_snapshot
+                sender.bytes_received = sender_bytes_received_snapshot
+                receiver.bytes_sent = receiver_bytes_sent_snapshot
+                receiver.bytes_received = receiver_bytes_received_snapshot
                 break
 
             i += 1
-        return currentTime
+        return current_time
 
-
-    #jak transmitDirectPackets, ale dla pakietow grupowych w (nowym) etapie 3 - te sa zawsze rozsiewane,
-    #nawet do finalnego adresata: pakiet z tokensAmount > 1 NIE jest usuwany u nadawcy - nadawca zatrzymuje
-    #ceil(tokensAmount/2), a do odbiorcy leci kopia z floor(tokensAmount/2) (analogicznie do fazy sprayowania).
-    #Pakiet z tokensAmount == 1 nie da sie juz podzielic, wiec jest przekazywany w calosci i usuwany u nadawcy
-    def transmitDirectGroupPackets(self, sender, receiver, packetsAddressedToScanner, packetsAddressedToAdvertiser, currentTime, timeStart):
-        addressedToScannerPacketsCounter = 0
-        addressedToAdvertiserPacketsCounter = 0
+    def transmit_direct_group_packets(self, sender, receiver, packets_addressed_to_scanner, packets_addressed_to_advertiser,
+                                      current_time, time_start):
+        """Like transmit_direct_packets, for group packets in stage 3b. Group packets are always sprayed,
+        even to the final recipient: the sender keeps ceil(tokens_amount/2) and the receiver gets a copy with
+        floor(tokens_amount/2). A one-token packet is moved as a whole."""
+        addressed_to_scanner_packets_counter = 0
+        addressed_to_advertiser_packets_counter = 0
         i = 0
-        while addressedToScannerPacketsCounter < len(
-                packetsAddressedToScanner) or addressedToAdvertiserPacketsCounter < len(packetsAddressedToAdvertiser):
+        while (addressed_to_scanner_packets_counter < len(packets_addressed_to_scanner)
+               or addressed_to_advertiser_packets_counter < len(packets_addressed_to_advertiser)):
 
-            # zrzut stanu do ew. wycofania (patrz nizej) - tylko consumedPower i bytesSent/bytesReceived
-            # obu urzadzen (zwykle liczby, oba doliczane przez chargeTransmissionEnergy dla TEGO transferu).
-            # Lista packets NIE jest tu kopiowana - addPacketIfMemoryAvailable zwraca (czyDodano,
-            # eksmitowanePakiety), co pozwala wycofanie zrobic precyzyjnie (patrz nizej), bez kopiowania
-            # czegokolwiek proporcjonalnego do liczby pakietow urzadzenia
-            senderConsumedPowerSnapshot = sender.consumedPower
-            receiverConsumedPowerSnapshot = receiver.consumedPower
-            senderBytesSentSnapshot = sender.bytesSent
-            senderBytesReceivedSnapshot = sender.bytesReceived
-            receiverBytesSentSnapshot = receiver.bytesSent
-            receiverBytesReceivedSnapshot = receiver.bytesReceived
+            # state needed to undo this transfer
+            sender_consumed_power_snapshot = sender.consumed_power
+            receiver_consumed_power_snapshot = receiver.consumed_power
+            sender_bytes_sent_snapshot = sender.bytes_sent
+            sender_bytes_received_snapshot = sender.bytes_received
+            receiver_bytes_sent_snapshot = receiver.bytes_sent
+            receiver_bytes_received_snapshot = receiver.bytes_received
 
-            # dokladnie jedno z (oldAvailableFrom, oldTokensAmount) zostanie ustawione nizej, w zaleznosci
-            # od tego, czy pakiet byl w calosci przekazany, czy podzielony - rollback sprawdza, ktore
-            oldAvailableFrom = None
-            oldTokensAmount = None
-            removedFromDevice = None
-            removedFromIndex = None
+            # set below depending on whether the packet was moved or split
+            old_available_from = None
+            old_tokens_amount = None
+            removed_from_device = None
+            removed_from_index = None
 
-            advertiserHasPacketLeft = addressedToScannerPacketsCounter < len(packetsAddressedToScanner)
-            scannerHasPacketLeft = addressedToAdvertiserPacketsCounter < len(packetsAddressedToAdvertiser)
+            advertiser_has_packet_left = addressed_to_scanner_packets_counter < len(packets_addressed_to_scanner)
+            scanner_has_packet_left = addressed_to_advertiser_packets_counter < len(packets_addressed_to_advertiser)
 
-            # advertisers turn (o ile ma jeszcze co wyslac - jesli nie, ture przejmuje scanner, i odwrotnie)
-            if (i % 2 == 0 and advertiserHasPacketLeft) or not scannerHasPacketLeft:
-                packet = packetsAddressedToScanner[addressedToScannerPacketsCounter]
-                transmissionTime = self.calculateTransmissionTime(sender, receiver, packet.getTransmissionLength())
-                self.chargeTransmissionEnergy(sender, receiver, transmissionTime)  # sender wysyla do receiver
-                currentTime += transmissionTime
+            # advertiser's turn
+            if (i % 2 == 0 and advertiser_has_packet_left) or not scanner_has_packet_left:
+                packet = packets_addressed_to_scanner[addressed_to_scanner_packets_counter]
+                transmission_time = self.calculate_transmission_time(sender, receiver, packet.get_transmission_length())
+                self.charge_transmission_energy(sender, receiver, transmission_time)
+                current_time += transmission_time
 
-                if packet.tokensAmount > 1:
-                    packetCopy = copy.deepcopy(packet)
-                    packetCopy.tokensAmount = math.floor(packet.tokensAmount / 2)
-                    oldTokensAmount = packet.tokensAmount
-                    packet.tokensAmount = math.ceil(packet.tokensAmount / 2)  # zostaje u nadawcy, nie usuwamy
-                    wasAdded, evicted = receiver.addPacketIfMemoryAvailable(packetCopy, currentTime, True,
-                                                         self.checkEvictionFeasibilityBeforeRemoving,
-                                                         protectedAddress=sender.address, protectedGroupAddress=sender.groupAddress)
-                    addedPacket, addedToDevice = packetCopy, receiver
+                if packet.tokens_amount > 1:
+                    packet_copy = copy.deepcopy(packet)
+                    packet_copy.tokens_amount = math.floor(packet.tokens_amount / 2)
+                    old_tokens_amount = packet.tokens_amount
+                    packet.tokens_amount = math.ceil(packet.tokens_amount / 2)
+                    was_added, evicted = receiver.add_packet_if_memory_available(packet_copy, current_time, True,
+                                                                                 self.check_eviction_feasibility_before_removing,
+                                                                                 protected_address=sender.address,
+                                                                                 protected_group_address=sender.group_address)
+                    added_packet, added_to_device = packet_copy, receiver
                 else:
-                    oldAvailableFrom = packet.availableFrom
-                    wasAdded, evicted = receiver.addPacketIfMemoryAvailable(packet, currentTime, True,
-                                                         self.checkEvictionFeasibilityBeforeRemoving,
-                                                         protectedAddress=sender.address, protectedGroupAddress=sender.groupAddress)
-                    addedPacket, addedToDevice = packet, receiver
-                    removedFromIndex = sender.packets.index(packet)  # patrz komentarz o wycofaniu nizej
-                    sender.removePacket(packet)
-                    removedFromDevice = sender
+                    old_available_from = packet.available_from
+                    was_added, evicted = receiver.add_packet_if_memory_available(packet, current_time, True,
+                                                                                 self.check_eviction_feasibility_before_removing,
+                                                                                 protected_address=sender.address,
+                                                                                 protected_group_address=sender.group_address)
+                    added_packet, added_to_device = packet, receiver
+                    removed_from_index = sender.packets.index(packet)
+                    sender.remove_packet(packet)
+                    removed_from_device = sender
 
-                addressedToScannerPacketsCounter += 1
+                addressed_to_scanner_packets_counter += 1
 
-
-            # scanners turn
+            # scanner's turn
             else:
-                packet = packetsAddressedToAdvertiser[addressedToAdvertiserPacketsCounter]
-                transmissionTime = self.calculateTransmissionTime(sender, receiver, packet.getTransmissionLength())
-                self.chargeTransmissionEnergy(receiver, sender, transmissionTime)  # receiver wysyla do sender
-                currentTime += transmissionTime
+                packet = packets_addressed_to_advertiser[addressed_to_advertiser_packets_counter]
+                transmission_time = self.calculate_transmission_time(sender, receiver, packet.get_transmission_length())
+                self.charge_transmission_energy(receiver, sender, transmission_time)
+                current_time += transmission_time
 
-                if packet.tokensAmount > 1:
-                    packetCopy = copy.deepcopy(packet)
-                    packetCopy.tokensAmount = math.floor(packet.tokensAmount / 2)
-                    oldTokensAmount = packet.tokensAmount
-                    packet.tokensAmount = math.ceil(packet.tokensAmount / 2)  # zostaje u nadawcy (receiver), nie usuwamy
-                    wasAdded, evicted = sender.addPacketIfMemoryAvailable(packetCopy, currentTime, True,
-                                                       self.checkEvictionFeasibilityBeforeRemoving,
-                                                       protectedAddress=receiver.address, protectedGroupAddress=receiver.groupAddress)
-                    addedPacket, addedToDevice = packetCopy, sender
+                if packet.tokens_amount > 1:
+                    packet_copy = copy.deepcopy(packet)
+                    packet_copy.tokens_amount = math.floor(packet.tokens_amount / 2)
+                    old_tokens_amount = packet.tokens_amount
+                    packet.tokens_amount = math.ceil(packet.tokens_amount / 2)
+                    was_added, evicted = sender.add_packet_if_memory_available(packet_copy, current_time, True,
+                                                                               self.check_eviction_feasibility_before_removing,
+                                                                               protected_address=receiver.address,
+                                                                               protected_group_address=receiver.group_address)
+                    added_packet, added_to_device = packet_copy, sender
                 else:
-                    oldAvailableFrom = packet.availableFrom
-                    wasAdded, evicted = sender.addPacketIfMemoryAvailable(packet, currentTime, True,
-                                                       self.checkEvictionFeasibilityBeforeRemoving,
-                                                       protectedAddress=receiver.address, protectedGroupAddress=receiver.groupAddress)
-                    addedPacket, addedToDevice = packet, sender
-                    removedFromIndex = receiver.packets.index(packet)  # patrz komentarz o wycofaniu nizej
-                    receiver.removePacket(packet)
-                    removedFromDevice = receiver
+                    old_available_from = packet.available_from
+                    was_added, evicted = sender.add_packet_if_memory_available(packet, current_time, True,
+                                                                               self.check_eviction_feasibility_before_removing,
+                                                                               protected_address=receiver.address,
+                                                                               protected_group_address=receiver.group_address)
+                    added_packet, added_to_device = packet, sender
+                    removed_from_index = receiver.packets.index(packet)
+                    receiver.remove_packet(packet)
+                    removed_from_device = receiver
 
-                addressedToAdvertiserPacketsCounter += 1
+                addressed_to_advertiser_packets_counter += 1
 
-            # jezeli urzadzenia opuscily swoj zasieg, to wycofaj zmiany i zerwij petle (odejmuje timeStart,
-            # bo to jest moment, w ktorym stoja urzadzenia). Przywracamy precyzyjnie tylko to, co ten blok
-            # faktycznie zmienil - odwrotnosc kazdej z operacji wykonanych wyzej - a nie cala liste packets.
-            # Eksmitowane/usuniete pakiety wracaja na SWOJA DOKLADNA, oryginalna pozycje (nie na koniec listy) -
-            # w wielu miejscach kodu stabilne sortowanie po tokensAmount rozstrzyga remisy wg wzglednej
-            # kolejnosci w packets, wiec jakakolwiek inna kolejnosc zmienia wynik symulacji, mimo ze zbior
-            # pakietow jest ten sam
-            if not self.areDevicesInRangeAfterTime(sender, receiver, currentTime - timeStart):
-                if wasAdded:
-                    addedToDevice.packets.remove(addedPacket)
-                    if oldAvailableFrom is not None:
-                        addedPacket.availableFrom = oldAvailableFrom
-                for index, evictedPacket in reversed(evicted):
-                    addedToDevice.packets.insert(index, evictedPacket)
-                if oldTokensAmount is not None:
-                    packet.tokensAmount = oldTokensAmount  # oryginal zostal u nadawcy - odwroc podzial
-                if removedFromDevice is not None:
-                    removedFromDevice.packets.insert(removedFromIndex, packet)
-                sender.consumedPower = senderConsumedPowerSnapshot
-                receiver.consumedPower = receiverConsumedPowerSnapshot
-                sender.bytesSent = senderBytesSentSnapshot
-                sender.bytesReceived = senderBytesReceivedSnapshot
-                receiver.bytesSent = receiverBytesSentSnapshot
-                receiver.bytesReceived = receiverBytesReceivedSnapshot
+            # out of range: undo exactly what this transfer changed and stop (see transmit_direct_packets)
+            if not self.are_devices_in_range_after_time(sender, receiver, current_time - time_start):
+                if was_added:
+                    added_to_device.packets.remove(added_packet)
+                    if old_available_from is not None:
+                        added_packet.available_from = old_available_from
+                for index, evicted_packet in reversed(evicted):
+                    added_to_device.packets.insert(index, evicted_packet)
+                if old_tokens_amount is not None:
+                    packet.tokens_amount = old_tokens_amount
+                if removed_from_device is not None:
+                    removed_from_device.packets.insert(removed_from_index, packet)
+                sender.consumed_power = sender_consumed_power_snapshot
+                receiver.consumed_power = receiver_consumed_power_snapshot
+                sender.bytes_sent = sender_bytes_sent_snapshot
+                sender.bytes_received = sender_bytes_received_snapshot
+                receiver.bytes_sent = receiver_bytes_sent_snapshot
+                receiver.bytes_received = receiver_bytes_received_snapshot
                 break
 
             i += 1
-        return currentTime
+        return current_time
 
+    def exchange_direct_offers(self, advertiser, scanner, current_time, get_offered_packets):
+        """Stage 3 offers: each device lists its packets addressed to the other one (advertiser first).
 
-    #etap 3 (oferta): advertiser i scanner naprzemian ogłaszają sobie liste wlasnych pakietow zaadresowanych
-    #do drugiej strony (getOfferedPackets decyduje, czy indywidualnie, czy grupowo), advertiser pierwszy.
-    #Kazda otrzymana oferta zajmuje pamiec odbiorcy od razu po przyjsciu - zostaje zwolniona pozniej, w
-    #buildDirectRequests, gdy posluzy do zbudowania zadania. Koszt transmisji (czas/energia) jest
-    #naliczany niezaleznie od wyniku (bajty i tak zostaly wyslane w eter), ale oferty, dla ktorej odbiorca
-    #nie ma miejsca, nie da sie przyjac - traktujemy ja wowczas jak pusta (konsekwentnie z addPacketIfMemoryAvailable,
-    #gdzie pakiet bez miejsca po prostu przepada) i nie rezerwujemy dla niej pamieci. Zwraca rowniez
-    #rozmiary obu (faktycznie przyjetych) ofert w bajtach, potrzebne pozniej do ich zwolnienia
-    def exchangeDirectOffers(self, advertiser, scanner, currentTime, getOfferedPackets):
-        offerFromAdvertiser = self.capRecordsToMtu(getOfferedPackets(advertiser, scanner, currentTime), 2, 9)
-        offerFromAdvertiserSize = len(offerFromAdvertiser) * 9 + 2  # 2 bajty nagłówka + po 9 na pakiet (3 sender + 3 size + 3 id)
-        advertiserOfferTime = self.calculateTransmissionTime(advertiser, scanner, offerFromAdvertiserSize)
-        self.chargeTransmissionEnergy(advertiser, scanner, advertiserOfferTime)
-        currentTime += advertiserOfferTime
-        if scanner.getAvailableMemory(currentTime) >= offerFromAdvertiserSize:
-            scanner.consumeMemory(offerFromAdvertiserSize)
+        A received offer reserves memory on the receiver until build_direct_requests. The transmission
+        is always charged, but an offer that does not fit in the receiver's memory is treated as empty.
+        Returns the time and both accepted offers with their sizes in bytes.
+        """
+        offer_from_advertiser = self.cap_records_to_mtu(get_offered_packets(advertiser, scanner, current_time), 2, 9)
+        offer_from_advertiser_size = len(offer_from_advertiser) * 9 + 2  # 2-byte header + 9 bytes per packet (sender, size, id)
+        advertiser_offer_time = self.calculate_transmission_time(advertiser, scanner, offer_from_advertiser_size)
+        self.charge_transmission_energy(advertiser, scanner, advertiser_offer_time)
+        current_time += advertiser_offer_time
+        if scanner.get_available_memory(current_time) >= offer_from_advertiser_size:
+            scanner.consume_memory(offer_from_advertiser_size)
         else:
-            offerFromAdvertiser, offerFromAdvertiserSize = [], 0
+            offer_from_advertiser, offer_from_advertiser_size = [], 0
 
-        offerFromScanner = self.capRecordsToMtu(getOfferedPackets(scanner, advertiser, currentTime), 2, 9)
-        offerFromScannerSize = len(offerFromScanner) * 9 + 2
-        scannerOfferTime = self.calculateTransmissionTime(advertiser, scanner, offerFromScannerSize)
-        self.chargeTransmissionEnergy(scanner, advertiser, scannerOfferTime)
-        currentTime += scannerOfferTime
-        if advertiser.getAvailableMemory(currentTime) >= offerFromScannerSize:
-            advertiser.consumeMemory(offerFromScannerSize)
+        offer_from_scanner = self.cap_records_to_mtu(get_offered_packets(scanner, advertiser, current_time), 2, 9)
+        offer_from_scanner_size = len(offer_from_scanner) * 9 + 2
+        scanner_offer_time = self.calculate_transmission_time(advertiser, scanner, offer_from_scanner_size)
+        self.charge_transmission_energy(scanner, advertiser, scanner_offer_time)
+        current_time += scanner_offer_time
+        if advertiser.get_available_memory(current_time) >= offer_from_scanner_size:
+            advertiser.consume_memory(offer_from_scanner_size)
         else:
-            offerFromScanner, offerFromScannerSize = [], 0
+            offer_from_scanner, offer_from_scanner_size = [], 0
 
-        return currentTime, offerFromAdvertiser, offerFromAdvertiserSize, offerFromScanner, offerFromScannerSize
+        return current_time, offer_from_advertiser, offer_from_advertiser_size, offer_from_scanner, offer_from_scanner_size
 
+    def build_direct_requests(self, advertiser, scanner, current_time, offer_from_advertiser, offer_from_advertiser_size,
+                              offer_from_scanner, offer_from_scanner_size, prioritize_fewest_tokens):
+        """Stage 3 requests: each device frees the memory of the received offer, selects the packets
+        to request (see Device.select_packets_to_request) and sends the request (advertiser first).
 
-    #etap 3 (zadanie): advertiser najpierw zwalnia pamiec oferty scannera (offerFromScanner), bo nie jest
-    #juz potrzebna, a dopiero potem - majac przez to prawdziwy obraz wolnej pamieci - analizuje, ktore
-    #pakiety zazadac (wynikiem jest advertiserRequest, ktory po wyslaniu zajmuje pamiec scannera do czasu
-    #wykorzystania w transmisji). Scanner analogicznie zwalnia i analizuje offerFromAdvertiser. Tak jak
-    #oferta (patrz exchangeDirectOffers), zadanie, dla ktorego odbiorca nie ma miejsca, nie jest przyjmowane
-    #(traktujemy je jak puste - nic nie zostanie na tej podstawie przeslane). prioritizeFewestTokens
-    #przekazywane jest do Device.selectPacketsToRequest (patrz tam)
-    def buildDirectRequests(self, advertiser, scanner, currentTime, offerFromAdvertiser, offerFromAdvertiserSize,
-                             offerFromScanner, offerFromScannerSize, prioritizeFewestTokens):
-        advertiser.freeMemory(offerFromScannerSize)
-        advertiserRequest = self.capRecordsToMtu(
-            advertiser.selectPacketsToRequest(offerFromScanner, advertiser.getAvailableMemory(currentTime),
-                                               prioritizeFewestTokens), 2, 6)
-        advertiserRequestSize = len(advertiserRequest) * 6 + 2
-        advertiserRequestTime = self.calculateTransmissionTime(advertiser, scanner, advertiserRequestSize)
-        self.chargeTransmissionEnergy(advertiser, scanner, advertiserRequestTime)
-        currentTime += advertiserRequestTime
-        if scanner.getAvailableMemory(currentTime) >= advertiserRequestSize:
-            scanner.consumeMemory(advertiserRequestSize)
+        A request reserves memory on the receiver until the transmission; one that does not fit is
+        treated as empty.
+        """
+        advertiser.free_memory(offer_from_scanner_size)
+        advertiser_request = self.cap_records_to_mtu(
+            advertiser.select_packets_to_request(offer_from_scanner, advertiser.get_available_memory(current_time),
+                                                 prioritize_fewest_tokens), 2, 6)
+        advertiser_request_size = len(advertiser_request) * 6 + 2
+        advertiser_request_time = self.calculate_transmission_time(advertiser, scanner, advertiser_request_size)
+        self.charge_transmission_energy(advertiser, scanner, advertiser_request_time)
+        current_time += advertiser_request_time
+        if scanner.get_available_memory(current_time) >= advertiser_request_size:
+            scanner.consume_memory(advertiser_request_size)
         else:
-            advertiserRequest, advertiserRequestSize = [], 0
+            advertiser_request, advertiser_request_size = [], 0
 
-        scanner.freeMemory(offerFromAdvertiserSize)
-        scannerRequest = self.capRecordsToMtu(
-            scanner.selectPacketsToRequest(offerFromAdvertiser, scanner.getAvailableMemory(currentTime),
-                                            prioritizeFewestTokens), 2, 6)
-        scannerRequestSize = len(scannerRequest) * 6 + 2
-        scannerRequestTime = self.calculateTransmissionTime(advertiser, scanner, scannerRequestSize)
-        self.chargeTransmissionEnergy(scanner, advertiser, scannerRequestTime)
-        currentTime += scannerRequestTime
-        if advertiser.getAvailableMemory(currentTime) >= scannerRequestSize:
-            advertiser.consumeMemory(scannerRequestSize)
+        scanner.free_memory(offer_from_advertiser_size)
+        scanner_request = self.cap_records_to_mtu(
+            scanner.select_packets_to_request(offer_from_advertiser, scanner.get_available_memory(current_time),
+                                              prioritize_fewest_tokens), 2, 6)
+        scanner_request_size = len(scanner_request) * 6 + 2
+        scanner_request_time = self.calculate_transmission_time(advertiser, scanner, scanner_request_size)
+        self.charge_transmission_energy(scanner, advertiser, scanner_request_time)
+        current_time += scanner_request_time
+        if advertiser.get_available_memory(current_time) >= scanner_request_size:
+            advertiser.consume_memory(scanner_request_size)
         else:
-            scannerRequest, scannerRequestSize = [], 0
+            scanner_request, scanner_request_size = [], 0
 
-        return currentTime, advertiserRequest, advertiserRequestSize, scannerRequest, scannerRequestSize
+        return current_time, advertiser_request, advertiser_request_size, scanner_request, scanner_request_size
 
+    def exchange_messages(self, time_start, time_step):
+        """Performs all communication starting in [time_start, time_start + time_step).
 
-    # wykonuje cala komunikacje, ktora rozpoczyna sie w aktualnej turze, tj. pomiedzy timeStart, a timeEnd (przedzial ")" otwarty)
-    def exchangeMessages(self, timeStart, timeStep):
-        # na potrzeby tej metody najlepiej wbudowac w klase device metode getPacketWithMaxTokens, zwracającą token z największą liczbą pakietów i usuwającą go z packets w tym device
+        For every contact: initial packets, stage 3a (direct individual delivery), stage 3b (direct group
+        delivery), spraying and the optimization phase. Whenever the devices go out of range, the
+        reserved memory is freed and the contact ends.
+        """
+        contact_moments = self.get_sorted_contact_moments(time_start, time_start + time_step)
 
-        contactMoments = self.getSortedContactMoments(timeStart, timeStart + timeStep)
+        for contact_moment in contact_moments:
+            time_contact_started = contact_moment[0]
+            advertiser = contact_moment[2]
+            scanner = contact_moment[3]
 
-        for contactMoment in contactMoments:
-            timeContactStarted = contactMoment[0]
-            advertiser = contactMoment[2]
-            scanner = contactMoment[3]
+            # own messages that have just become available enter memory before this contact uses it;
+            # packets addressed to the partner are protected from eviction
+            advertiser.admit_scheduled_messages(time_contact_started, self.check_eviction_feasibility_before_removing,
+                                                protected_address=scanner.address, protected_group_address=scanner.group_address)
+            scanner.admit_scheduled_messages(time_contact_started, self.check_eviction_feasibility_before_removing,
+                                             protected_address=advertiser.address, protected_group_address=advertiser.group_address)
 
-            # wlasne wiadomosci obu urzadzen, ktore staly sie dostepne do tego kontaktu (ale jeszcze nie byly
-            # sprawdzone przy innym kontakcie tego urzadzenia w tym samym kroku), musza wejsc do pamieci
-            # WLASNIE TERAZ, zanim ten kontakt zacznie ja zajmowac - w przeciwnym razie wiadomosc konkurowalaby
-            # o miejsce z kontaktami, ktore chronologicznie nastapily po jej availableFrom, ale zostaly
-            # przetworzone wczesniej (bo admitScheduledMessages wywolywane tylko raz na krok sprawdzaloby ja
-            # zbyt pozno - po wszystkich kontaktach calego kroku, a nie dokladnie w momencie jej dostepnosci).
-            # chronimy pakiety adresowane do partnera tego kontaktu (i jego grupy) przed eksmisja - inaczej
-            # moglaby zgubic cos, co i tak za chwile zostanie mu poprawnie dostarczone w tym samym kontakcie
-            advertiser.admitScheduledMessages(timeContactStarted, self.checkEvictionFeasibilityBeforeRemoving,
-                                               protectedAddress=scanner.address, protectedGroupAddress=scanner.groupAddress)
-            scanner.admitScheduledMessages(timeContactStarted, self.checkEvictionFeasibilityBeforeRemoving,
-                                            protectedAddress=advertiser.address, protectedGroupAddress=advertiser.groupAddress)
+            # bring the energy up to date before checking has_run_out_of_energy
+            self._accrue_baseline_energy(advertiser, time_contact_started)
+            self._accrue_baseline_energy(scanner, time_contact_started)
 
-            # koszt bazowy (skanowanie/rozglaszanie/radio wylaczone) musi byc doliczony do TEGO kontaktu,
-            # zanim sprawdzimy hasRunOutOfEnergy - inaczej sprawdzenie korzystaloby ze stanu energii z
-            # konca poprzedniego kroku, a nie z aktualnego momentu (patrz _accrueBaselineEnergy)
-            self._accrueBaselineEnergy(advertiser, timeContactStarted)
-            self._accrueBaselineEnergy(scanner, timeContactStarted)
-
-            # jesli flaga jest wlaczona, a ktoremukolwiek z urzadzen zabraklo energii, to w ogole nie moze
-            # sie komunikowac - pomijamy caly kontakt (ruch urzadzenia, patrz moveAll, nie jest tym dotkniety)
-            if self.shutDownDevicesWithoutEnergy and (advertiser.hasRunOutOfEnergy() or scanner.hasRunOutOfEnergy()):
-                self.cleanupAfterCommunication(timeContactStarted, [advertiser, scanner])
+            if self.shut_down_devices_without_energy and (advertiser.has_run_out_of_energy() or scanner.has_run_out_of_energy()):
+                self.cleanup_after_communication(time_contact_started, [advertiser, scanner])
                 continue
 
-            currentTime = timeContactStarted  # przechowuje czas biezacy w procesie przesylania
-            # pakiet inicjujacy: 6 bajtow (address+groupAddress) wysyla advertiser, potem 6 bajtow odpowiada scanner
-            advertiserInitTime = self.calculateTransmissionTime(advertiser, scanner, 6)
-            self.chargeTransmissionEnergy(advertiser, scanner, advertiserInitTime)
-            currentTime += advertiserInitTime
+            current_time = time_contact_started
+            # initial packets: 6 bytes (address + group_address) from the advertiser, then 6 bytes from the scanner
+            advertiser_init_time = self.calculate_transmission_time(advertiser, scanner, 6)
+            self.charge_transmission_energy(advertiser, scanner, advertiser_init_time)
+            current_time += advertiser_init_time
 
-            scannerInitTime = self.calculateTransmissionTime(advertiser, scanner, 6)
-            self.chargeTransmissionEnergy(scanner, advertiser, scannerInitTime)
-            currentTime += scannerInitTime
+            scanner_init_time = self.calculate_transmission_time(advertiser, scanner, 6)
+            self.charge_transmission_energy(scanner, advertiser, scanner_init_time)
+            current_time += scanner_init_time
 
-            # jesli ktores z urzadzen jest zajete inna komunikacja, pomijamy ten kontakt w calosci
-            if not (advertiser.busyUntil < timeContactStarted and scanner.busyUntil < timeContactStarted):
-                self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
+            # skip the contact if either device is busy with another one
+            if not (advertiser.busy_until < time_contact_started and scanner.busy_until < time_contact_started):
+                self.cleanup_after_communication(current_time, [advertiser, scanner])
                 continue
 
-            advertiser.recordMeeting(scanner)
-            scanner.recordMeeting(advertiser)
+            advertiser.record_meeting(scanner)
+            scanner.record_meeting(advertiser)
 
-            # ETAP 3a: bezposrednie dostarczanie indywidualne (oferta -> zadanie -> transmisja)
-            currentTime, offerFromAdvertiser, offerFromAdvertiserSize, offerFromScanner, offerFromScannerSize = \
-                self.exchangeDirectOffers(advertiser, scanner, currentTime,
-                                           lambda device, peer, time: device.getPacketsAddressedTo(peer.address, time))
-            # jezeli opuscily zasieg, zwalniamy to, co zostalo zarezerwowane powyzej, i zakanczamy transmisje
-            if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
-                scanner.freeMemory(offerFromAdvertiserSize)
-                advertiser.freeMemory(offerFromScannerSize)
-                advertiser.busyUntil = currentTime
-                scanner.busyUntil = currentTime
-                self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
+            # stage 3a: direct individual delivery (offer -> request -> transmission)
+            current_time, offer_from_advertiser, offer_from_advertiser_size, offer_from_scanner, offer_from_scanner_size = \
+                self.exchange_direct_offers(advertiser, scanner, current_time,
+                                            lambda device, peer, time: device.get_packets_addressed_to(peer.address, time))
+            if not self.are_devices_in_range_after_time(advertiser, scanner, current_time - time_start):
+                scanner.free_memory(offer_from_advertiser_size)
+                advertiser.free_memory(offer_from_scanner_size)
+                advertiser.busy_until = current_time
+                scanner.busy_until = current_time
+                self.cleanup_after_communication(current_time, [advertiser, scanner])
                 continue
 
-            currentTime, advertiserRequest, advertiserRequestSize, scannerRequest, scannerRequestSize = \
-                self.buildDirectRequests(advertiser, scanner, currentTime, offerFromAdvertiser, offerFromAdvertiserSize,
-                                          offerFromScanner, offerFromScannerSize, prioritizeFewestTokens=False)
-            if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
-                scanner.freeMemory(advertiserRequestSize)
-                advertiser.freeMemory(scannerRequestSize)
-                advertiser.busyUntil = currentTime
-                scanner.busyUntil = currentTime
-                self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
+            current_time, advertiser_request, advertiser_request_size, scanner_request, scanner_request_size = \
+                self.build_direct_requests(advertiser, scanner, current_time, offer_from_advertiser, offer_from_advertiser_size,
+                                           offer_from_scanner, offer_from_scanner_size, prioritize_fewest_tokens=False)
+            if not self.are_devices_in_range_after_time(advertiser, scanner, current_time - time_start):
+                scanner.free_memory(advertiser_request_size)
+                advertiser.free_memory(scanner_request_size)
+                advertiser.busy_until = current_time
+                scanner.busy_until = current_time
+                self.cleanup_after_communication(current_time, [advertiser, scanner])
                 continue
 
-            # zadanie (advertiserRequest/scannerRequest) juz okresla dokladna liczbe i tozsamosc pakietow do wyslania,
-            # wiec dodatkowe ogloszenie liczby pakietow jest zbedne
-            currentTime = self.transmitDirectPackets(advertiser, scanner, scannerRequest, advertiserRequest,
-                                                      currentTime, timeStart, True)
-            # zadania zostaly wykorzystane (lub transmisja przerwana zasiegiem) - zwalniamy ich pamiec niezaleznie od wyniku
-            scanner.freeMemory(advertiserRequestSize)
-            advertiser.freeMemory(scannerRequestSize)
-            # jezeli opuscily zasieg, zakoncz cala transmisje
-            if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
-                advertiser.busyUntil = currentTime
-                scanner.busyUntil = currentTime
-                self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
+            # the requests already define which packets are sent, so no transfer count is announced
+            current_time = self.transmit_direct_packets(advertiser, scanner, scanner_request, advertiser_request,
+                                                        current_time, time_start, True)
+            scanner.free_memory(advertiser_request_size)
+            advertiser.free_memory(scanner_request_size)
+            if not self.are_devices_in_range_after_time(advertiser, scanner, current_time - time_start):
+                advertiser.busy_until = current_time
+                scanner.busy_until = current_time
+                self.cleanup_after_communication(current_time, [advertiser, scanner])
                 continue
 
-            # ETAP 3b: bezposrednie dostarczanie grupowe (oferta -> zadanie -> transmisja), rozsiewane
-            # (nawet do finalnego adresata, patrz transmitDirectGroupPackets), od najmniejszej liczby tokenow
-            currentTime, groupOfferFromAdvertiser, groupOfferFromAdvertiserSize, groupOfferFromScanner, groupOfferFromScannerSize = \
-                self.exchangeDirectOffers(advertiser, scanner, currentTime,
-                                           lambda device, peer, time: device.getPacketsAddressedToGroup(peer.groupAddress, time))
-            if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
-                scanner.freeMemory(groupOfferFromAdvertiserSize)
-                advertiser.freeMemory(groupOfferFromScannerSize)
-                advertiser.busyUntil = currentTime
-                scanner.busyUntil = currentTime
-                self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
+            # stage 3b: direct group delivery (offer -> request -> transmission), fewest tokens first
+            current_time, group_offer_from_advertiser, group_offer_from_advertiser_size, group_offer_from_scanner, group_offer_from_scanner_size = \
+                self.exchange_direct_offers(advertiser, scanner, current_time,
+                                            lambda device, peer, time: device.get_packets_addressed_to_group(peer.group_address, time))
+            if not self.are_devices_in_range_after_time(advertiser, scanner, current_time - time_start):
+                scanner.free_memory(group_offer_from_advertiser_size)
+                advertiser.free_memory(group_offer_from_scanner_size)
+                advertiser.busy_until = current_time
+                scanner.busy_until = current_time
+                self.cleanup_after_communication(current_time, [advertiser, scanner])
                 continue
 
-            currentTime, advertiserGroupRequest, advertiserGroupRequestSize, scannerGroupRequest, scannerGroupRequestSize = \
-                self.buildDirectRequests(advertiser, scanner, currentTime, groupOfferFromAdvertiser, groupOfferFromAdvertiserSize,
-                                          groupOfferFromScanner, groupOfferFromScannerSize, prioritizeFewestTokens=True)
-            if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
-                scanner.freeMemory(advertiserGroupRequestSize)
-                advertiser.freeMemory(scannerGroupRequestSize)
-                advertiser.busyUntil = currentTime
-                scanner.busyUntil = currentTime
-                self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
+            current_time, advertiser_group_request, advertiser_group_request_size, scanner_group_request, scanner_group_request_size = \
+                self.build_direct_requests(advertiser, scanner, current_time, group_offer_from_advertiser, group_offer_from_advertiser_size,
+                                           group_offer_from_scanner, group_offer_from_scanner_size, prioritize_fewest_tokens=True)
+            if not self.are_devices_in_range_after_time(advertiser, scanner, current_time - time_start):
+                scanner.free_memory(advertiser_group_request_size)
+                advertiser.free_memory(scanner_group_request_size)
+                advertiser.busy_until = current_time
+                scanner.busy_until = current_time
+                self.cleanup_after_communication(current_time, [advertiser, scanner])
                 continue
 
-            # jak wyzej - zadanie grupowe juz okresla dokladna liczbe pakietow, ogloszenie jest zbedne
-            currentTime = self.transmitDirectGroupPackets(advertiser, scanner, scannerGroupRequest, advertiserGroupRequest,
-                                                           currentTime, timeStart)
-            scanner.freeMemory(advertiserGroupRequestSize)
-            advertiser.freeMemory(scannerGroupRequestSize)
-            # jezeli opuscily zasieg, zakoncz cala transmisje
-            if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
-                advertiser.busyUntil = currentTime
-                scanner.busyUntil = currentTime
-                self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
+            current_time = self.transmit_direct_group_packets(advertiser, scanner, scanner_group_request, advertiser_group_request,
+                                                              current_time, time_start)
+            scanner.free_memory(advertiser_group_request_size)
+            advertiser.free_memory(scanner_group_request_size)
+            if not self.are_devices_in_range_after_time(advertiser, scanner, current_time - time_start):
+                advertiser.busy_until = current_time
+                scanner.busy_until = current_time
+                self.cleanup_after_communication(current_time, [advertiser, scanner])
                 continue
 
-            # teraz faza spraying
-            # wymiana pakietow informujacych
-            advertiserInfoPacketLengthInBytes = self.capRecordCountToMtu(
-                advertiser.getInfoPacketLength(currentTime, scanner), 2, 9) * 9 + 2  # zlicza tylko pakiety z tokensAmount > 1 przenoszone przez advertisera, nie licząc tych, które ma dla siebie albo ktore adresuje bezposrednio do scannera (te obsluzyl juz etap 3); pakiety z jednym tokenem maja wlasny, osobny pakiet informujacy w fazie optymalizacji
-            advertiserInfoTime = self.calculateTransmissionTime(advertiser, scanner, advertiserInfoPacketLengthInBytes)  # jest to info packet od advertisera do scannera
-            self.chargeTransmissionEnergy(advertiser, scanner, advertiserInfoTime)
-            currentTime += advertiserInfoTime
+            # spraying: info packets announce the packets with more than one token that are not addressed
+            # directly to either device (2-byte header + 9 bytes per packet: sender, size, id)
+            advertiser_info_packet_length_in_bytes = self.cap_record_count_to_mtu(
+                advertiser.get_info_packet_length(current_time, scanner), 2, 9) * 9 + 2
+            advertiser_info_time = self.calculate_transmission_time(advertiser, scanner, advertiser_info_packet_length_in_bytes)
+            self.charge_transmission_energy(advertiser, scanner, advertiser_info_time)
+            current_time += advertiser_info_time
 
-            scannerInfoPacketLengthInBytes = self.capRecordCountToMtu(
-                scanner.getInfoPacketLength(currentTime, advertiser), 2, 9) * 9 + 2  # 2 bajty na nagłowek i po 9 na info o jednym pakiecie: 3 na senderAddress, 3 na rozmiar i 3 na id
-            scannerInfoTime = self.calculateTransmissionTime(advertiser, scanner, scannerInfoPacketLengthInBytes)
-            self.chargeTransmissionEnergy(scanner, advertiser, scannerInfoTime)
-            currentTime += scannerInfoTime
+            scanner_info_packet_length_in_bytes = self.cap_record_count_to_mtu(
+                scanner.get_info_packet_length(current_time, advertiser), 2, 9) * 9 + 2
+            scanner_info_time = self.calculate_transmission_time(advertiser, scanner, scanner_info_packet_length_in_bytes)
+            self.charge_transmission_energy(scanner, advertiser, scanner_info_time)
+            current_time += scanner_info_time
 
-            # wymiana pakietow z żądaniami wymaga wiedzy, które pakiety wezmie. Nie musi symulowac przekazania, bo symulator ma pelnie wiedzy
-            advertiserRequest = self.capRecordsToMtu(
-                scanner.prepareRequestForAnotherDevice(advertiser.getAvailableMemory(currentTime), currentTime, advertiser),
-                2, 6)  # wybiera pakiety od tego z najwieksza liczba tokenow dopoki sie zmieszcza w pamieci advertisera, takze te grupowe
-            scannerRequest = self.capRecordsToMtu(
-                advertiser.prepareRequestForAnotherDevice(scanner.getAvailableMemory(currentTime), currentTime, scanner),
-                2, 6)  # żądanie pakietów które będą przesłane dla scannera
+            # the simulator knows both sides, so the requests are computed directly; advertiser_request
+            # lists the scanner's packets for the advertiser, scanner_request the other way round
+            advertiser_request = self.cap_records_to_mtu(
+                scanner.prepare_request_for_another_device(advertiser.get_available_memory(current_time), current_time, advertiser),
+                2, 6)
+            scanner_request = self.cap_records_to_mtu(
+                advertiser.prepare_request_for_another_device(scanner.get_available_memory(current_time), current_time, scanner),
+                2, 6)
 
-            advertiserRequestLenInBytes = len(advertiserRequest) * 6 + 2
-            scannerRequestLenInBytes = len(scannerRequest) * 6 + 2
+            advertiser_request_len_in_bytes = len(advertiser_request) * 6 + 2
+            scanner_request_len_in_bytes = len(scanner_request) * 6 + 2
 
-            # wniosek nazywa pakiety nadchodzace do swojego autora, wiec jest wysylany przez niego: advertiser pierwszy
-            advertiserRequestTime = self.calculateTransmissionTime(advertiser, scanner, advertiserRequestLenInBytes)
-            self.chargeTransmissionEnergy(advertiser, scanner, advertiserRequestTime)
-            currentTime += advertiserRequestTime
+            # each request is sent by the device that will receive the packets, advertiser first
+            advertiser_request_time = self.calculate_transmission_time(advertiser, scanner, advertiser_request_len_in_bytes)
+            self.charge_transmission_energy(advertiser, scanner, advertiser_request_time)
+            current_time += advertiser_request_time
 
-            scannerRequestTime = self.calculateTransmissionTime(advertiser, scanner, scannerRequestLenInBytes)
-            self.chargeTransmissionEnergy(scanner, advertiser, scannerRequestTime)
-            currentTime += scannerRequestTime
+            scanner_request_time = self.calculate_transmission_time(advertiser, scanner, scanner_request_len_in_bytes)
+            self.charge_transmission_energy(scanner, advertiser, scanner_request_time)
+            current_time += scanner_request_time
 
-            # jezeli opuscily zasieg, zakoncz cala transmisje
-            if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
-                advertiser.busyUntil = currentTime
-                scanner.busyUntil = currentTime
-                self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
+            if not self.are_devices_in_range_after_time(advertiser, scanner, current_time - time_start):
+                advertiser.busy_until = current_time
+                scanner.busy_until = current_time
+                self.cleanup_after_communication(current_time, [advertiser, scanner])
                 continue
 
-            # zamienic availableMemory w device na reservedMemory i to bedzie pole na te pakiety, a zajetosc oblicza sie getAvailableMemory()
+            if (advertiser.get_available_memory(current_time) >= scanner_info_packet_length_in_bytes + scanner_request_len_in_bytes
+                    and scanner.get_available_memory(current_time) >= advertiser_info_packet_length_in_bytes + advertiser_request_len_in_bytes):
+                # info packets stay reserved until the end of the contact, requests until the transmission
+                advertiser.consume_memory(scanner_info_packet_length_in_bytes + scanner_request_len_in_bytes)
+                scanner.consume_memory(advertiser_info_packet_length_in_bytes + advertiser_request_len_in_bytes)
 
-            if advertiser.getAvailableMemory(currentTime) >= scannerInfoPacketLengthInBytes + scannerRequestLenInBytes and scanner.getAvailableMemory(currentTime) >= advertiserInfoPacketLengthInBytes + advertiserRequestLenInBytes:
-                # trzeba zajac zarowno dlugosc requestu o pakiety jak i odpowiedzi, bo request bedzie uzywany w pozniejszej fazie
-                advertiser.consumeMemory(scannerInfoPacketLengthInBytes + scannerRequestLenInBytes)
-                scanner.consumeMemory(advertiserInfoPacketLengthInBytes + advertiserRequestLenInBytes)
+                # spraying splits the tokens: the owner keeps ceil(tokens_amount/2), the copy sent gets floor(tokens_amount/2)
+                packets_addressed_to_scanner = copy.deepcopy(scanner_request)
+                packets_addressed_to_advertiser = copy.deepcopy(advertiser_request)
 
-                # te przygotowane pakiety trzeba powydzielac tokeny przez 2 i zrobic kopie i posprayowac
-                # (scannerRequest to pakiety advertisera przeznaczone dla scannera, advertiserRequest odwrotnie)
-                packetsAddressedToScanner = copy.deepcopy(scannerRequest)
-                packetsAddressedToAdvertiser = copy.deepcopy(advertiserRequest)
+                for packet in chain(advertiser_request, scanner_request):
+                    packet.tokens_amount = math.ceil(packet.tokens_amount / 2)
 
-                for packet in chain(advertiserRequest, scannerRequest):
-                    packet.tokensAmount = math.ceil(packet.tokensAmount / 2)
+                for packet in chain(packets_addressed_to_scanner, packets_addressed_to_advertiser):
+                    packet.tokens_amount = math.floor(packet.tokens_amount / 2)
 
-                for packet in chain(packetsAddressedToScanner, packetsAddressedToAdvertiser):
-                    packet.tokensAmount = math.floor(packet.tokensAmount / 2)
+                current_time = self.transmit_direct_packets(advertiser, scanner, packets_addressed_to_scanner,
+                                                            packets_addressed_to_advertiser, current_time, time_start, False,
+                                                            remove_from_sender=False)
 
-                # removeFromSender=False, bo oryginaly (advertiserRequest/scannerRequest) juz zostaly zmniejszone
-                # do ceil(tokensAmount/2) i maja zostac u swojego wlasciciela - wysylamy tylko te skopiowane kopie
-                currentTime = self.transmitDirectPackets(advertiser, scanner, packetsAddressedToScanner,
-                                                               packetsAddressedToAdvertiser, currentTime, timeStart, False,
-                                                               removeFromSender=False)
+                advertiser.free_memory(scanner_request_len_in_bytes)
+                scanner.free_memory(advertiser_request_len_in_bytes)
 
-                # pakiety informujace o prznoszonych pakietach jeszcze nie moga byc zapomniane, bo beda wykorzystane w koljnym kroku
-                advertiser.freeMemory(scannerRequestLenInBytes)
-                scanner.freeMemory(advertiserRequestLenInBytes)
-
-                # jezeli dopiero w trakcie sprayowania opuscily zasieg, przerywamy transmisje i zwalniamy to,
-                # co jeszcze zostalo zarezerwowane (czesc Info - Request zostalo juz zwolnione powyzej)
-                if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
-                    advertiser.freeMemory(scannerInfoPacketLengthInBytes)
-                    scanner.freeMemory(advertiserInfoPacketLengthInBytes)
-                    advertiser.busyUntil = currentTime
-                    scanner.busyUntil = currentTime
-                    self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
+                if not self.are_devices_in_range_after_time(advertiser, scanner, current_time - time_start):
+                    advertiser.free_memory(scanner_info_packet_length_in_bytes)
+                    scanner.free_memory(advertiser_info_packet_length_in_bytes)
+                    advertiser.busy_until = current_time
+                    scanner.busy_until = current_time
+                    self.cleanup_after_communication(current_time, [advertiser, scanner])
                     continue
 
-            elif (advertiser.getAvailableMemory(currentTime) < scannerInfoPacketLengthInBytes + scannerRequestLenInBytes or
-                scanner.getAvailableMemory(currentTime) < advertiserInfoPacketLengthInBytes + advertiserRequestLenInBytes or
-                not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart)):
-                # do tego bloku trafiamy tylko gdy powyzszy warunek na starcie byl niespelniony,
-                # wiec nic jeszcze nie zostalo zarezerwowane i nie ma czego zwalniac
-                advertiser.busyUntil = currentTime
-                scanner.busyUntil = currentTime
-                self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
+            elif (advertiser.get_available_memory(current_time) < scanner_info_packet_length_in_bytes + scanner_request_len_in_bytes or
+                  scanner.get_available_memory(current_time) < advertiser_info_packet_length_in_bytes + advertiser_request_len_in_bytes or
+                  not self.are_devices_in_range_after_time(advertiser, scanner, current_time - time_start)):
+                # nothing has been reserved in this branch
+                advertiser.busy_until = current_time
+                scanner.busy_until = current_time
+                self.cleanup_after_communication(current_time, [advertiser, scanner])
                 continue
 
-            # faza optymalizacji: wymiana tablic ostatnio widzianych urzadzen/grup (patrz recordMeeting/getOneTokenPackets) -
-            # cala faza jest samodzielna (rezerwuje i zwalnia tylko wlasna pamiec, wlasne wczesne wyjscia maja juz
-            # swoj cleanup), wiec self.enableOptimizationPhase pozwala ja w calosci pominac
-            if self.enableOptimizationPhase:
-                # bez capRecordsToMtu/capRecordCountToMtu - lastMetDevicesSize/lastMetGroupsSize sa parametrami
-                # konfiguracyjnymi urzadzenia, dobieranymi tak, by ich suma nigdy nie przekroczyla MTU (patrz self.packetLengthLimit)
-                advertiserOptimizingPacketSize = (len(advertiser.lastMetDevices) + len(
-                    advertiser.lastMetGroups)) * 3 + 7  # 3 bytes per record, 7-byte header
-                scannerOptimizingPacketSize = (len(scanner.lastMetDevices) + len(scanner.lastMetGroups)) * 3 + 7
+            # optimization phase: exchange of last-met buffers, then hand over of one-token packets
+            if self.enable_optimization_phase:
+                # not capped to the MTU - the buffer sizes are chosen so that the packet fits
+                advertiser_optimizing_packet_size = (len(advertiser.last_met_devices) + len(
+                    advertiser.last_met_groups)) * 3 + 7  # 3 bytes per record, 7-byte header
+                scanner_optimizing_packet_size = (len(scanner.last_met_devices) + len(scanner.last_met_groups)) * 3 + 7
 
-                advertiserOptimizingTime = self.calculateTransmissionTime(advertiser, scanner, advertiserOptimizingPacketSize)
-                self.chargeTransmissionEnergy(advertiser, scanner, advertiserOptimizingTime)
-                currentTime += advertiserOptimizingTime
+                advertiser_optimizing_time = self.calculate_transmission_time(advertiser, scanner, advertiser_optimizing_packet_size)
+                self.charge_transmission_energy(advertiser, scanner, advertiser_optimizing_time)
+                current_time += advertiser_optimizing_time
 
-                scannerOptimizingTime = self.calculateTransmissionTime(advertiser, scanner, scannerOptimizingPacketSize)
-                self.chargeTransmissionEnergy(scanner, advertiser, scannerOptimizingTime)
-                currentTime += scannerOptimizingTime
+                scanner_optimizing_time = self.calculate_transmission_time(advertiser, scanner, scanner_optimizing_packet_size)
+                self.charge_transmission_energy(scanner, advertiser, scanner_optimizing_time)
+                current_time += scanner_optimizing_time
 
-                # jezeli opuscily zasieg, zakoncz cala transmisje
-                if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
-                    advertiser.busyUntil = currentTime
-                    scanner.busyUntil = currentTime
-                    self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
+                if not self.are_devices_in_range_after_time(advertiser, scanner, current_time - time_start):
+                    advertiser.busy_until = current_time
+                    scanner.busy_until = current_time
+                    self.cleanup_after_communication(current_time, [advertiser, scanner])
                     continue
 
-                if advertiser.getAvailableMemory(currentTime) >= scannerOptimizingPacketSize and scanner.getAvailableMemory(currentTime) >= advertiserOptimizingPacketSize:
-                    advertiser.consumeMemory(scannerOptimizingPacketSize)
-                    scanner.consumeMemory(advertiserOptimizingPacketSize)
+                if (advertiser.get_available_memory(current_time) >= scanner_optimizing_packet_size
+                        and scanner.get_available_memory(current_time) >= advertiser_optimizing_packet_size):
+                    advertiser.consume_memory(scanner_optimizing_packet_size)
+                    scanner.consume_memory(advertiser_optimizing_packet_size)
 
-                    # osobny pakiet informujacy, analogiczny do tego z fazy sprayowania (patrz advertiserInfoPacketLengthInBytes
-                    # powyzej), ale ogloszajacy wylacznie pakiety z tokensAmount == 1 (patrz getOneTokenInfoPacketLength)
-                    advertiserOneTokenInfoPacketLengthInBytes = self.capRecordCountToMtu(
-                        advertiser.getOneTokenInfoPacketLength(currentTime, scanner), 2, 9) * 9 + 2
-                    advertiserOneTokenInfoTime = self.calculateTransmissionTime(advertiser, scanner, advertiserOneTokenInfoPacketLengthInBytes)
-                    self.chargeTransmissionEnergy(advertiser, scanner, advertiserOneTokenInfoTime)
-                    currentTime += advertiserOneTokenInfoTime
+                    # info packets announcing one-token packets only
+                    advertiser_one_token_info_packet_length_in_bytes = self.cap_record_count_to_mtu(
+                        advertiser.get_one_token_info_packet_length(current_time, scanner), 2, 9) * 9 + 2
+                    advertiser_one_token_info_time = self.calculate_transmission_time(
+                        advertiser, scanner, advertiser_one_token_info_packet_length_in_bytes)
+                    self.charge_transmission_energy(advertiser, scanner, advertiser_one_token_info_time)
+                    current_time += advertiser_one_token_info_time
 
-                    scannerOneTokenInfoPacketLengthInBytes = self.capRecordCountToMtu(
-                        scanner.getOneTokenInfoPacketLength(currentTime, advertiser), 2, 9) * 9 + 2
-                    scannerOneTokenInfoTime = self.calculateTransmissionTime(advertiser, scanner, scannerOneTokenInfoPacketLengthInBytes)
-                    self.chargeTransmissionEnergy(scanner, advertiser, scannerOneTokenInfoTime)
-                    currentTime += scannerOneTokenInfoTime
+                    scanner_one_token_info_packet_length_in_bytes = self.cap_record_count_to_mtu(
+                        scanner.get_one_token_info_packet_length(current_time, advertiser), 2, 9) * 9 + 2
+                    scanner_one_token_info_time = self.calculate_transmission_time(advertiser, scanner, scanner_one_token_info_packet_length_in_bytes)
+                    self.charge_transmission_energy(scanner, advertiser, scanner_one_token_info_time)
+                    current_time += scanner_one_token_info_time
 
-                    # jezeli opuscily zasieg w trakcie wymiany tego pakietu, przerywamy i zwalniamy to, co juz zarezerwowane
-                    if not self.areDevicesInRangeAfterTime(advertiser, scanner, currentTime - timeStart):
-                        advertiser.freeMemory(scannerOptimizingPacketSize)
-                        scanner.freeMemory(advertiserOptimizingPacketSize)
-                        advertiser.busyUntil = currentTime
-                        scanner.busyUntil = currentTime
-                        self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
+                    if not self.are_devices_in_range_after_time(advertiser, scanner, current_time - time_start):
+                        advertiser.free_memory(scanner_optimizing_packet_size)
+                        scanner.free_memory(advertiser_optimizing_packet_size)
+                        advertiser.busy_until = current_time
+                        scanner.busy_until = current_time
+                        self.cleanup_after_communication(current_time, [advertiser, scanner])
                         continue
 
-                    if advertiser.getAvailableMemory(currentTime) >= scannerOneTokenInfoPacketLengthInBytes and scanner.getAvailableMemory(currentTime) >= advertiserOneTokenInfoPacketLengthInBytes:
-                        advertiser.consumeMemory(scannerOneTokenInfoPacketLengthInBytes)
-                        scanner.consumeMemory(advertiserOneTokenInfoPacketLengthInBytes)
+                    if (advertiser.get_available_memory(current_time) >= scanner_one_token_info_packet_length_in_bytes
+                            and scanner.get_available_memory(current_time) >= advertiser_one_token_info_packet_length_in_bytes):
+                        advertiser.consume_memory(scanner_one_token_info_packet_length_in_bytes)
+                        scanner.consume_memory(advertiser_one_token_info_packet_length_in_bytes)
 
-                        #tu są szykowane pakiety, dla których scanner ma wyższy stosunek (liczba wystąpień adresu w lastMetDevices)/(rozmiar lastMetDevices),
-                        # a po nich (w jednej list) następują pakiety, dla których ma wyższy (liczba wystąpień adresu w lastMetGroups)/(rozmiar lastMetGroups)
-                        # (pakiety, ktore druga strona juz posiada, sa pomijane wewnatrz getOneTokenPackets) - decyzja pozostaje
-                        # jednostronna, pakiet informujacy powyzej jedynie uczciwie wlicza jej koszt transmisji
-                        advertiserOneTokenPackets = advertiser.getOneTokenPackets(currentTime, scanner, self.useBufferOccupancyInOneTokenRatio)
-                        scannerOneTokenPackets = scanner.getOneTokenPackets(currentTime, advertiser, self.useBufferOccupancyInOneTokenRatio)
+                        # each device decides unilaterally which one-token packets to hand over
+                        # (see Device.get_one_token_packets)
+                        advertiser_one_token_packets = advertiser.get_one_token_packets(
+                            current_time, scanner, self.use_buffer_occupancy_in_one_token_ratio)
+                        scanner_one_token_packets = scanner.get_one_token_packets(
+                            current_time, advertiser, self.use_buffer_occupancy_in_one_token_ratio)
 
-                        currentTime = self.announceTransferCount(advertiser, scanner, currentTime)
-                        currentTime = self.transmitDirectPackets(advertiser, scanner, advertiserOneTokenPackets,
-                                                                       scannerOneTokenPackets, currentTime, timeStart, False)
+                        current_time = self.announce_transfer_count(advertiser, scanner, current_time)
+                        current_time = self.transmit_direct_packets(advertiser, scanner, advertiser_one_token_packets,
+                                                                    scanner_one_token_packets, current_time, time_start, False)
 
-                        advertiser.freeMemory(scannerOneTokenInfoPacketLengthInBytes)
-                        scanner.freeMemory(advertiserOneTokenInfoPacketLengthInBytes)
+                        advertiser.free_memory(scanner_one_token_info_packet_length_in_bytes)
+                        scanner.free_memory(advertiser_one_token_info_packet_length_in_bytes)
 
-                    # usuwanie tablic ostatnio widzianych
-                    advertiser.freeMemory(scannerOptimizingPacketSize)
-                    scanner.freeMemory(advertiserOptimizingPacketSize)
+                    advertiser.free_memory(scanner_optimizing_packet_size)
+                    scanner.free_memory(advertiser_optimizing_packet_size)
 
-            # usuwanie pakietow z fazy sprayowania
-            advertiser.freeMemory(scannerInfoPacketLengthInBytes)
-            scanner.freeMemory(advertiserInfoPacketLengthInBytes)
+            # free the spraying info packets
+            advertiser.free_memory(scanner_info_packet_length_in_bytes)
+            scanner.free_memory(advertiser_info_packet_length_in_bytes)
 
-            # na koncu ustawiam obu busy, zeby nie komunikowac sie z nimi do czasu zakonczenia
-            advertiser.busyUntil = currentTime
-            scanner.busyUntil = currentTime
-            self.cleanupAfterCommunication(currentTime, [advertiser, scanner])
-
-
+            # both devices stay busy until the end of this communication
+            advertiser.busy_until = current_time
+            scanner.busy_until = current_time
+            self.cleanup_after_communication(current_time, [advertiser, scanner])
